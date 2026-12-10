@@ -70,7 +70,7 @@ function loadStorage() {
   }
 }
 
-function commit(next, message, { undoable = true, recover = false } = {}) {
+function commit(next, message, { undoable = true, recover = false, noChangeMessage = 'No changes to save.' } = {}) {
   try {
     if (unavailable || (storageError && !recover)) {
       throw new Error(unavailable ? storageError : 'Open Settings to recover your saved library first.');
@@ -80,7 +80,7 @@ function commit(next, message, { undoable = true, recover = false } = {}) {
     }
     const raw = JSON.stringify(validateLibrary(next));
     if (!storageError && raw === JSON.stringify(library)) {
-      tell('No changes to save.');
+      tell(noChangeMessage);
       return true;
     }
     localStorage.setItem(STORAGE_KEY, raw);
@@ -143,7 +143,7 @@ function emptyPanel(symbol, title, description, action = '') {
 function seriesCard(series) {
   const progress = episodeCounts(series);
   return `<article class="series-card panel">
-    <div class="series-heading"><span class="series-icon">${icon('tv')}</span>
+    <div class="series-heading"><div${series.tvmazeId ? ` data-card-poster="${series.tvmazeId}"` : ''}>${artwork('', 'card-poster', '')}</div>
       <div><h3><button class="text-button series-title" type="button" data-open="${escape(series.id)}">${escape(series.title)}</button></h3>
       <p class="series-meta">${PRODUCTION[series.productionStatus]} · ${series.seasons.length} ${series.seasons.length === 1 ? 'season' : 'seasons'}</p></div>
     </div>
@@ -151,6 +151,15 @@ function seriesCard(series) {
       <span>${progress.watched} / ${progress.total} episodes</span></div>
     <progress max="100" value="${progress.percent}" aria-label="${escape(series.title)} viewing progress"></progress>
   </article>`;
+}
+
+function showCardPosters(container) {
+  for (const slot of container.querySelectorAll('[data-card-poster]')) {
+    readProgramme(Number(slot.dataset.cardPoster)).then(entry => {
+      const poster = entry?.data?.show?.poster;
+      if (slot.isConnected && poster) slot.innerHTML = artwork(poster, 'card-poster', '');
+    });
+  }
 }
 
 function homeView() {
@@ -215,6 +224,7 @@ function drawResults() {
     : library.series.length
       ? emptyPanel('search', 'No matching series', 'Try a different search or clear the filters.', '<button class="button secondary" type="button" data-clear>Clear filters</button>')
       : emptyPanel('library', 'Your library is empty', 'Add a series manually or import a collection from Settings.', '<button class="button secondary" type="button" data-add>Add Series</button>');
+  showCardPosters(results);
 }
 
 function attribution(show) {
@@ -229,7 +239,7 @@ function artwork(src, className, alt) {
 
 function searchForm(value = '') {
   return `<form class="tv-search" data-tv-search>
-    <label><span class="sr-only">Programme name</span><input type="search" name="query" required maxlength="200" placeholder="Search by programme name…" value="${escape(value)}"></label>
+    <label><span class="sr-only">Programme name</span><input type="search" name="query" required maxlength="200" placeholder="Search programmes…" value="${escape(value)}"></label>
     <button type="submit" class="button primary">${icon('search')}Search TVmaze</button>
     </form><div role="status" class="tv-state" data-tv-status></div><div data-tv-results></div>`;
 }
@@ -326,9 +336,10 @@ function saveProgramme(entry, localId) {
     ? library.series.map(item => item.id === prior.id ? series : item) : [...library.series, series] };
   const message = prior?.tvmazeId ? 'TVmaze information refreshed. Viewing progress kept.'
     : prior ? 'Series linked to TVmaze. Viewing progress kept.' : 'TVmaze programme added.';
-  if (!commit(next, message)) return false;
+  if (!commit(next, message, { noChangeMessage: prior?.tvmazeId ? message : undefined })) return false;
+  const syncNote = [prior?.tvmazeId ? message : '', syncMessage(entry, skipped)].filter(Boolean).join(' ');
   render();
-  openDetail(series.id, { syncNote: syncMessage(entry, skipped) });
+  openDetail(series.id, { syncNote });
   return true;
 }
 
@@ -365,7 +376,7 @@ async function chooseProgramme(button) {
 }
 
 function upcomingView() {
-  return `<div class="page-heading"><h1>Upcoming</h1><p>Upcoming episodes for TVmaze programmes in your library.</p></div>
+  return `<div class="page-heading"><h1>Upcoming</h1><p>Upcoming episodes for linked programmes. Air times use your device’s time zone.</p></div>
     <div id="upcoming-results" aria-busy="true"><p class="tv-state" role="status">Loading saved schedules…</p></div>${attribution()}`;
 }
 
@@ -400,19 +411,26 @@ async function drawUpcoming() {
     const known = new Map(series.seasons.flatMap(season => season.episodes
       .filter(episode => episode.tvmazeId).map(episode => [episode.tvmazeId, episode])));
     for (const episode of nextEpisode ? [...episodes, nextEpisode] : episodes) {
-      const hasDate = episode.airstamp !== null || episode.airdate;
-      const row = { series, episode, visible: episodeMayShow(known.get(episode.id)) };
-      if (episode.airstamp !== null ? episode.airstamp >= now.getTime() : episode.airdate >= today) dated.push(row);
-      else if (!hasDate && episode.id === nextEpisodeId) undated.push(row);
+      const { airstamp, airdate } = episode;
+      const day = airstamp === null ? airdate : calendarDay(new Date(airstamp));
+      const row = { series, episode, day, visible: episodeMayShow(known.get(episode.id)) };
+      if (airstamp === null ? day >= today : airstamp >= now.getTime()) dated.push(row);
+      else if (!day && episode.id === nextEpisodeId) undated.push(row);
     }
   }
-  const sortDate = row => row.episode.airstamp ?? Date.parse(`${row.episode.airdate}T00:00:00`);
-  dated.sort((a, b) => sortDate(a) - sortDate(b) || a.series.title.localeCompare(b.series.title));
+  const sortTime = row => row.episode.airstamp ?? Number.MAX_SAFE_INTEGER;
+  dated.sort((a, b) => a.day.localeCompare(b.day) || sortTime(a) - sortTime(b) || a.series.title.localeCompare(b.series.title));
 
-  const rows = items => items.map(({ series, episode, visible }) => `<li class="schedule-row panel">
-    <div><h3><button type="button" class="text-button" data-open="${escape(series.id)}">${escape(series.title)}</button></h3>
-      <p>${episode.season && episode.number ? `Season ${episode.season} · Episode ${episode.number}` : 'Next episode'}${visible && episode.name ? ` · ${escape(episode.name)}` : ''}</p></div>
-    <span class="schedule-date">${dateLabel(episode) || 'Air date to be announced'}</span></li>`).join('');
+  const rows = items => items.map(({ series, episode, day, visible }) => {
+    const dateTime = episode.airstamp === null ? day : new Date(episode.airstamp).toISOString();
+    const schedule = dateTime
+      ? `<time datetime="${dateTime}" class="schedule-date">${dateLabel(episode)}${episode.airstamp === null ? ' · Time TBA' : ''}</time>`
+      : '<span class="schedule-date">Air date to be announced</span>';
+    return `<li class="schedule-row panel">
+      <div><h3><button type="button" class="text-button" data-open="${escape(series.id)}">${escape(series.title)}</button></h3>
+        <p>${episode.season && episode.number ? `Season ${episode.season} · Episode ${episode.number}` : 'Next episode'}${visible && episode.name ? ` · ${escape(episode.name)}` : ''}</p></div>
+      ${schedule}</li>`;
+  }).join('');
   const state = navigator.onLine ? 'Schedules use saved TVmaze data. Refresh a programme to check for changes.'
     : 'Offline. Showing saved schedules.';
   container.setAttribute('aria-busy', 'false');
@@ -534,6 +552,7 @@ function render({ focus = false } = {}) {
   }[currentPage]();
   main.innerHTML = (storageError ? `<div class="storage-error" role="alert">${escape(storageError)}
     ${unavailable ? 'Check your browser storage settings.' : 'Download the saved data in Settings before replacing it with a valid backup.'}</div>` : '') + content;
+  if (currentPage === 'home') showCardPosters(main);
   if (currentPage === 'library') drawResults();
   if (currentPage === 'discover') bindTvSearch(main);
   if (currentPage === 'upcoming') drawUpcoming();

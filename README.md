@@ -37,9 +37,9 @@ Use **Discover** to search by title, compare results and add a programme with it
 
 Linking matches existing unlinked episodes by season and episode number. Refresh uses stable TVmaze episode IDs and adds new numbered episodes as unwatched. It keeps your local title, existing episode numbering, manual titles, viewing status, and watched flags. It retains existing entries when TVmaze removes or renumbers episodes. If a numbering conflict or local limit prevents adding a new episode, the app reports it. Unnumbered specials are outside the tracker’s season and episode model.
 
-**Upcoming** shows future episodes for linked programmes using each programme’s last saved schedule. From Upcoming or the Library, open a programme and choose **Refresh from TVmaze** to check for updates. Times are shown in the device’s local timezone. Date-only entries show the date without an invented time, and the provider’s undated next episode is labeled accordingly.
+**Upcoming** shows future episodes for linked programmes using each programme’s last saved schedule. From Upcoming or the Library, open a programme and choose **Refresh from TVmaze** to check for updates. Times are shown in the device’s local timezone. For each date, episodes with confirmed times appear in airing order, followed by entries labeled **Time TBA**. An undated next episode appears separately.
 
-Programme metadata, saved searches and previously loaded artwork are cached separately from the personal library. You can view cached data and edit your library offline. New searches, missing artwork and schedule refreshes need a network connection. If metadata has been evicted or you restore on another device, refresh linked programmes to rebuild the cache.
+Programme metadata, saved searches and previously loaded artwork are cached separately from the personal library. The Library and Continue Watching cards use cached TVmaze posters when available and a television icon otherwise. You can view cached data and edit your library offline. New searches, missing artwork and schedule refreshes need a network connection. If metadata has been evicted or you restore on another device, refresh linked programmes to rebuild the cache.
 
 ### TVmaze attribution and limits
 
