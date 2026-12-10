@@ -2,7 +2,7 @@
 
 **Discover. Watch. Track. Never miss a moment.**
 
-My TV Tracker 1.1.0 is a mobile-first, offline-capable TV watchlist built with HTML, CSS and JavaScript. It uses browser storage and has no runtime dependencies, accounts or API keys. Discover, programme linking and metadata refresh use TVmaze’s public API directly.
+My TV Tracker 1.1.1 is a mobile-first, offline-capable TV watchlist built with HTML, CSS and JavaScript. It uses browser storage and has no runtime dependencies, accounts or API keys. Discover, programme linking and metadata refresh use TVmaze’s public API directly.
 
 ## Run locally
 
@@ -33,7 +33,7 @@ Use **Add Series** to enter a title, your viewing status, its production status 
 
 ## Discover, link and refresh
 
-Use **Discover** to search by title, compare results and add a programme with its numbered episodes. To attach data to an existing manual entry, open the series and select **Link to TVmaze**. The app shows the selected record before linking and rejects a TVmaze ID that is already in your library.
+Use **Discover** to search for a programme and its numbered episodes. An existing TVmaze ID opens the linked library entry. Otherwise, Discover checks unlinked entries for a matching title, ignoring case, accents and punctuation. A year suffix such as `(1999)`, `[1999]` or ` - 1999` helps distinguish programmes when TVmaze also supplies a premiere year. When possible matches exist, choose **Merge and Link**, **Add as Separate Series**, or **Cancel**. You can also open a manual entry and select **Link to TVmaze**.
 
 Linking matches existing unlinked episodes by season and episode number. Refresh uses stable TVmaze episode IDs and adds new numbered episodes as unwatched. It keeps your local title, existing episode numbering, manual titles, viewing status, and watched flags. It retains existing entries when TVmaze removes or renumbers episodes. If a numbering conflict or local limit prevents adding a new episode, the app reports it. Unnumbered specials are outside the tracker’s season and episode model.
 
@@ -93,6 +93,7 @@ Run `node --test tests/library.test.mjs` with Node.js 22 or later to check stora
 
 ## Changelog
 
+- **1.1.1** · Discover checks TVmaze IDs first and lets you confirm potential manual or legacy matches while preserving viewing progress.
 - **1.1.0** · Live TVmaze search, linking, episode retrieval, programme refresh, upcoming schedules, offline metadata and stronger spoiler protection.
 - **1.0.0** · Manual series library, viewing dashboard, episode and season controls, spoiler protection, backup and restore, collection import, and PWA installation with offline support.
 

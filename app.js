@@ -1,6 +1,6 @@
 import {
   VERSION, STORAGE_KEY, VIEWING, PRODUCTION, freshLibrary, validateLibrary,
-  validateCollection, mergeCollection, episodeCounts, setWatched, legacyBackup, seriesFromTvmaze,
+  validateCollection, mergeCollection, episodeCounts, setWatched, legacyBackup, seriesFromTvmaze, findTvmazeMatch,
 } from './model.js';
 import { TVMAZE, TVMAZE_LICENSE, searchTvmaze, loadProgramme, readProgramme } from './tvmaze.js';
 
@@ -343,6 +343,42 @@ function saveProgramme(entry, localId) {
   return true;
 }
 
+function reviewLegacyMatch(entry, candidates) {
+  const { show } = entry.data;
+  modal('Review possible library matches', `
+    <p class="dialog-description">Choose an existing entry for “${escape(show.name)}”${show.premiered ? ` (${escape(show.premiered.slice(0, 4))})` : ''}. Merging keeps the selected entry’s viewing status and watched episodes. Add a separate series if these are different programmes.</p>
+    <form data-legacy-merge>
+      <fieldset class="legacy-matches"><legend>Existing library entries</legend>${candidates.map(({ series, year }) => {
+        const { watched, total } = episodeCounts(series);
+        return `<label class="legacy-option">
+          <input type="radio" name="seriesId" value="${escape(series.id)}" required>
+          <span><strong>${escape(series.title)}</strong><small>${year ? `Premiere year ${year}` : 'No premiere year recorded'} · ${VIEWING[series.viewingStatus]} · ${watched}/${total} watched</small></span>
+        </label>`;
+      }).join('')}</fieldset>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="dialog-footer">
+        <button type="button" class="button secondary" data-close>Cancel</button>
+        <button type="button" class="button secondary" data-add-separate>Add as Separate Series</button>
+        <button type="submit" class="button primary" disabled>Merge and Link</button>
+      </div>
+    </form>`);
+  const form = dialogBody.querySelector('[data-legacy-merge]');
+  function save(id) {
+    if (saveProgramme(entry, id)) return;
+    const error = form.querySelector('.form-error');
+    error.textContent = document.querySelector('#notice-text').textContent;
+    error.hidden = false;
+  }
+  form.addEventListener('change', () => {
+    form.querySelector('[type="submit"]').disabled = false;
+  });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    save(new FormData(form).get('seriesId'));
+  });
+  form.querySelector('[data-add-separate]').onclick = () => save();
+}
+
 async function chooseProgramme(button) {
   const id = Number(button.dataset.mazeAdd);
   const link = button.closest('[data-link-for]');
@@ -367,7 +403,14 @@ async function chooseProgramme(button) {
         },
         action: () => saveProgramme(entry, localId),
       });
-    } else if (!saveProgramme(entry)) state.textContent = document.querySelector('#notice-text').textContent;
+    } else {
+      const { linked, candidates } = findTvmazeMatch(library, entry.data.show);
+      if (linked) openDetail(linked.id);
+      else if (candidates.length) {
+        state.textContent = '';
+        reviewLegacyMatch(entry, candidates);
+      } else if (!saveProgramme(entry)) state.textContent = document.querySelector('#notice-text').textContent;
+    }
   } catch (error) {
     if (button.isConnected) state.textContent = error.message;
   } finally {
@@ -521,7 +564,9 @@ function aboutView() {
     <section class="panel about-panel"><h2>Version ${VERSION}</h2>
       <p>My TV Tracker is a personal TV watchlist. Your library, episode progress and preferences are stored in this browser. You can download a JSON backup from Settings.</p>
     </section>
-    <section class="panel about-panel"><h2>Changelog</h2><h3>${VERSION} · Live television integration</h3>
+    <section class="panel about-panel"><h2>Changelog</h2><h3>${VERSION} · Duplicate series handling</h3>
+      <p>Discover checks TVmaze IDs first and lets you review possible matches in your manual or restored library. Linking keeps your existing viewing progress.</p>
+      <h3>1.1.0 · Live television integration</h3>
       <p>TVmaze search, artwork, programme linking, refresh and upcoming episodes. Existing libraries and V1.0 backups can be opened directly.</p>
       <h3>1.0.0 · Foundation</h3>
       <p>Manual library management, episode and season tracking, spoiler protection, collection import, backup and restore, and offline support.</p>
