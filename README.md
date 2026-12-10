@@ -2,7 +2,7 @@
 
 **Discover. Watch. Track. Never miss a moment.**
 
-My TV Tracker 1.1.0 is a mobile-first, offline-capable TV watchlist built with HTML, CSS and JavaScript. It uses browser storage and has no runtime dependencies, accounts or API keys. Discover, programme linking and metadata refresh use TVmaze’s public API directly.
+My TV Tracker 1.1.1 is a mobile-first, offline-capable TV watchlist built with HTML, CSS and JavaScript. It uses browser storage and has no runtime dependencies, accounts or API keys. Discover, programme linking and metadata refresh use TVmaze’s public API directly.
 
 ## Run locally
 
@@ -33,9 +33,9 @@ Use **Add Series** to enter a title, your viewing status, its production status 
 
 ## Discover, link and refresh
 
-Use **Discover** to search by title, compare results and add a programme with its numbered episodes. To attach data to an existing manual entry, open the series and select **Link to TVmaze**. The app shows the selected record before linking and rejects a TVmaze ID that is already in your library.
+Use **Discover** to search by title, compare results and add a programme with its episodes. To attach data to an existing manual entry, open the series and select **Link to TVmaze**. The app shows the selected record before linking. When another entry already owns that TVmaze ID, choose **Review Existing Link** and confirm **Move TVmaze Link**. Both entries keep their own viewing status and history. The previously linked entry becomes a manual entry. Only one entry holds the TVmaze link, and **Undo** can reverse the move.
 
-Linking matches existing unlinked episodes by season and episode number. Refresh uses stable TVmaze episode IDs and adds new numbered episodes as unwatched. It keeps your local title, existing episode numbering, manual titles, viewing status, and watched flags. It retains existing entries when TVmaze removes or renumbers episodes. If a numbering conflict or local limit prevents adding a new episode, the app reports it. Unnumbered specials are outside the tracker’s season and episode model.
+Linking matches existing unlinked episodes by season and episode number. Refresh uses stable TVmaze episode IDs and adds new episodes as unwatched. Linking and refresh retrieve available seasons, specials and season posters, along with programme artwork and episode stills. Spoiler protection applies to specials and regular episodes. It keeps your local title, existing episode numbering, manual titles, viewing status, and watched flags. It retains existing entries when TVmaze removes or renumbers episodes. If a numbering conflict or local limit prevents adding a new episode, the app reports it. Unnumbered specials use stable tracker positions within their TVmaze season, so existing episode numbers and backups remain compatible.
 
 **Upcoming** shows future episodes for linked programmes using each programme’s last saved schedule. From Upcoming or the Library, open a programme and choose **Refresh from TVmaze** to check for updates. Times are shown in the device’s local timezone. For each date, episodes with confirmed times appear in airing order, followed by entries labeled **Time TBA**. An undated next episode appears separately.
 
@@ -93,6 +93,7 @@ Run `node --test tests/library.test.mjs` with Node.js 22 or later to check stora
 
 ## Changelog
 
+- **1.1.1** · Review and move duplicate TVmaze links safely. Linking and refresh retrieve available specials and season artwork.
 - **1.1.0** · Live TVmaze search, linking, episode retrieval, programme refresh, upcoming schedules, offline metadata and stronger spoiler protection.
 - **1.0.0** · Manual series library, viewing dashboard, episode and season controls, spoiler protection, backup and restore, collection import, and PWA installation with offline support.
 

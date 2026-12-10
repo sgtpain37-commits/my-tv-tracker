@@ -40,7 +40,7 @@ function normalizeShow(value) {
   if (!name) return null;
   return {
     id: value.id, name, url: safeShowUrl(value.url, value.id),
-    poster: image(value.image?.medium), artwork: image(value.image?.original),
+    poster: image(value.image?.medium) || image(value.image?.original), artwork: image(value.image?.original),
     summary: text(value.summary, 6000), premiered: date(value.premiered),
     network: text(value.network?.name ?? value.webChannel?.name, 100),
     language: text(value.language, 60), type: text(value.type, 60),
@@ -49,41 +49,52 @@ function normalizeShow(value) {
   };
 }
 
-function normalizeBundle(value, id) {
+function isSpecial(episode) {
+  return episode?.type === 'significant_special' || episode?.type === 'insignificant_special';
+}
+
+function normalizeBundle(value, id, full) {
   const show = normalizeShow(value);
   if (!show || show.id !== id) throw new Error('TVmaze returned incomplete programme information.');
   const embedded = value._embedded?.episodes;
   // A missing list is treated as an incomplete response, not an empty season history.
-  const hasEpisodes = Array.isArray(embedded);
-  const all = hasEpisodes ? embedded : [];
+  const hasEpisodes = Array.isArray(full?.episodes) || Array.isArray(embedded);
+  const regular = Array.isArray(embedded) ? embedded : [];
+  const all = [...(full?.episodes || []), ...regular];
+  const seasons = (full?.seasons || []).flatMap(season =>
+    Number.isInteger(season?.number) && season.number >= 1 && season.number <= 999
+      ? [{ number: season.number, poster: image(season.image?.medium) || image(season.image?.original) }] : []);
   const next = value._embedded?.nextepisode;
   const ids = new Set();
   let omitted = 0;
   const episodes = all.flatMap(episode => {
+    const special = isSpecial(episode);
+    const numbered = Number.isInteger(episode?.number) && episode.number >= 1 && episode.number <= 9999;
     if (!isTvmazeId(episode?.id) || !Number.isInteger(episode.season) || episode.season < 1 || episode.season > 999
-      || !Number.isInteger(episode.number) || episode.number < 1 || episode.number > 9999) {
+      || (!numbered && !special)) {
       omitted++;
       return [];
     }
     if (ids.has(episode.id)) return [];
     ids.add(episode.id);
     return [{
-      id: episode.id, season: episode.season, number: episode.number,
+      id: episode.id, season: episode.season, number: numbered && !special ? episode.number : null, special,
       name: text(episode.name, 200), summary: text(episode.summary, 4000),
-      image: image(episode.image?.medium),
+      image: image(episode.image?.medium) || image(episode.image?.original),
       airdate: date(episode.airdate) || (next?.id === episode.id ? date(next.airdate) : ''),
       airstamp: timestamp(episode.airstamp) ?? (next?.id === episode.id ? timestamp(next.airstamp) : null),
     }];
   });
   // The next-episode reference may be present before the regular episode list is updated.
   const nextEpisode = !ids.has(next?.id) && isTvmazeId(next?.id) ? {
-    id: next.id,
+    id: next.id, special: isSpecial(next),
     season: Number.isSafeInteger(next.season) && next.season > 0 ? next.season : null,
     number: Number.isSafeInteger(next.number) && next.number > 0 ? next.number : null,
-    name: text(next.name, 200), summary: text(next.summary, 4000), image: image(next.image?.medium),
+    name: text(next.name, 200), summary: text(next.summary, 4000), image: image(next.image?.medium) || image(next.image?.original),
     airdate: date(next.airdate), airstamp: timestamp(next.airstamp),
   } : null;
-  return { show, episodes, nextEpisode, nextEpisodeId: isTvmazeId(next?.id) ? next.id : null, hasEpisodes, omitted };
+  return { show, seasons, episodes, nextEpisode, nextEpisodeId: isTvmazeId(next?.id) ? next.id : null,
+    hasEpisodes, complete: Boolean(full?.episodes && full?.seasons), omitted };
 }
 
 function timestamp(value) {
@@ -174,17 +185,17 @@ async function fetchJson(url) {
   }
 }
 
-async function request(group, key, normalize, refresh) {
+async function request(group, key, load, refresh, needsComplete = false) {
   const cached = await readCache(group, key);
   if (!navigator.onLine) {
     if (cached) return { ...cached, warning: 'Offline. Showing saved TVmaze information.' };
     throw new Error('Offline. No saved TVmaze information is available for this request.');
   }
-  if (!refresh && cached && Date.now() - cached.savedAt < hour) return cached;
+  if (!refresh && cached && (!needsComplete || cached.data.complete) && Date.now() - cached.savedAt < hour) return cached;
   if (!inFlight.has(key)) {
     const work = queue.then(async () => {
       try {
-        const data = normalize(await fetchJson(key));
+        const data = await load(cached);
         // A temporarily incomplete programme response must not replace a usable list.
         if (cached?.data.hasEpisodes && data.hasEpisodes === false) {
           return { ...cached, warning: 'TVmaze did not return the episode list. Showing the previously saved information.' };
@@ -207,7 +218,8 @@ async function request(group, key, normalize, refresh) {
 export function searchTvmaze(query, { refresh = false } = {}) {
   const url = new URL('/search/shows', api);
   url.searchParams.set('q', query);
-  return request('search', url.href, data => {
+  return request('search', url.href, async () => {
+    const data = await fetchJson(url.href);
     if (!Array.isArray(data)) throw new Error('TVmaze returned unreadable search results.');
     return data.slice(0, 30).map(result => normalizeShow(result?.show)).filter(Boolean);
   }, refresh);
@@ -221,8 +233,25 @@ function showKey(id) {
   return url.href;
 }
 
-export function loadProgramme(id, { refresh = false } = {}) {
-  return request('programmes', showKey(id), value => normalizeBundle(value, id), refresh);
+export function loadProgramme(id, { refresh = false, complete = false } = {}) {
+  const key = showKey(id);
+  // Share the same programme cache across app versions and load the season and
+  // special endpoints only for explicit programme selections or refreshes.
+  return request('programmes', key, async cached => {
+    const value = await fetchJson(key);
+    if (!complete && !cached?.data.complete) return normalizeBundle(value, id);
+    const episodes = await fetchJson(`${api}/shows/${id}/episodes?specials=1`).catch(() => null);
+    const seasons = await fetchJson(`${api}/shows/${id}/seasons`).catch(() => null);
+    const available = {
+      episodes: Array.isArray(episodes) ? episodes : null,
+      seasons: Array.isArray(seasons) ? seasons : null,
+    };
+    const bundle = normalizeBundle(value, id, available);
+    if (!bundle.complete && cached?.data.complete) {
+      throw new Error('TVmaze did not return the full episode list or season artwork.');
+    }
+    return { ...bundle, additionalDataUnavailable: !bundle.complete };
+  }, refresh, complete);
 }
 
 export function readProgramme(id) {
