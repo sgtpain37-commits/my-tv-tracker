@@ -1,7 +1,8 @@
 import {
   VERSION, STORAGE_KEY, VIEWING, PRODUCTION, freshLibrary, validateLibrary,
-  validateCollection, mergeCollection, episodeCounts, setWatched,
+  validateCollection, mergeCollection, episodeCounts, setWatched, legacyBackup, seriesFromTvmaze,
 } from './model.js';
+import { TVMAZE, TVMAZE_LICENSE, searchTvmaze, loadProgramme, readProgramme } from './tvmaze.js';
 
 const paths = {
   tv: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="m8 3 4 3 4-3M9 22h6"/>',
@@ -47,6 +48,7 @@ let unavailable = false;
 let undo = null;
 let opener = null;
 let currentPage = '';
+let discoverSearch = null;
 
 function loadStorage() {
   library = freshLibrary();
@@ -68,7 +70,7 @@ function loadStorage() {
   }
 }
 
-function commit(next, message, { undoable = true, recover = false } = {}) {
+function commit(next, message, { undoable = true, recover = false, noChangeMessage = 'No changes to save.' } = {}) {
   try {
     if (unavailable || (storageError && !recover)) {
       throw new Error(unavailable ? storageError : 'Open Settings to recover your saved library first.');
@@ -78,7 +80,7 @@ function commit(next, message, { undoable = true, recover = false } = {}) {
     }
     const raw = JSON.stringify(validateLibrary(next));
     if (!storageError && raw === JSON.stringify(library)) {
-      tell('No changes to save.');
+      tell(noChangeMessage);
       return true;
     }
     localStorage.setItem(STORAGE_KEY, raw);
@@ -141,7 +143,7 @@ function emptyPanel(symbol, title, description, action = '') {
 function seriesCard(series) {
   const progress = episodeCounts(series);
   return `<article class="series-card panel">
-    <div class="series-heading"><span class="series-icon">${icon('tv')}</span>
+    <div class="series-heading"><div${series.tvmazeId ? ` data-card-poster="${series.tvmazeId}"` : ''}>${artwork('', 'card-poster', '')}</div>
       <div><h3><button class="text-button series-title" type="button" data-open="${escape(series.id)}">${escape(series.title)}</button></h3>
       <p class="series-meta">${PRODUCTION[series.productionStatus]} · ${series.seasons.length} ${series.seasons.length === 1 ? 'season' : 'seasons'}</p></div>
     </div>
@@ -149,6 +151,15 @@ function seriesCard(series) {
       <span>${progress.watched} / ${progress.total} episodes</span></div>
     <progress max="100" value="${progress.percent}" aria-label="${escape(series.title)} viewing progress"></progress>
   </article>`;
+}
+
+function showCardPosters(container) {
+  for (const slot of container.querySelectorAll('[data-card-poster]')) {
+    readProgramme(Number(slot.dataset.cardPoster)).then(entry => {
+      const poster = entry?.data?.show?.poster;
+      if (slot.isConnected && poster) slot.innerHTML = artwork(poster, 'card-poster', '');
+    });
+  }
 }
 
 function homeView() {
@@ -213,21 +224,280 @@ function drawResults() {
     : library.series.length
       ? emptyPanel('search', 'No matching series', 'Try a different search or clear the filters.', '<button class="button secondary" type="button" data-clear>Clear filters</button>')
       : emptyPanel('library', 'Your library is empty', 'Add a series manually or import a collection from Settings.', '<button class="button secondary" type="button" data-add>Add Series</button>');
+  showCardPosters(results);
 }
 
-function integrationView(route) {
-  const discover = route === 'discover';
-  return `<div class="page-heading"><h1>${pages[route]}</h1></div>
-    ${emptyPanel(discover ? 'compass' : 'calendar', 'Awaiting live television database integration',
-      discover ? 'Live search and discovery will appear here once a television database is connected.'
-        : 'Air dates and release schedules will appear here once a television database is connected.',
-      '<a href="#library" class="button secondary" data-reset>Open Library</a>')}`;
+function attribution(show) {
+  return `<p class="attribution"><a href="${escape(show?.url || TVMAZE)}" target="_blank" rel="noopener noreferrer">${show ? 'Programme on TVmaze' : 'Data from TVmaze'}</a>
+    <a href="${TVMAZE_LICENSE}" target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a></p>`;
+}
+
+function artwork(src, className, alt) {
+  if (!src) return `<span class="${className} artwork">${icon('tv')}</span>`;
+  return `<span class="${className} artwork">${icon('tv')}<img src="${escape(src)}" alt="${escape(alt)}" loading="lazy" crossorigin="anonymous" referrerpolicy="no-referrer"></span>`;
+}
+
+function searchForm(value = '') {
+  return `<form class="tv-search" data-tv-search>
+    <label><span class="sr-only">Programme name</span><input type="search" name="query" required maxlength="200" placeholder="Search programmes…" value="${escape(value)}"></label>
+    <button type="submit" class="button primary">${icon('search')}Search TVmaze</button>
+    </form><div role="status" class="tv-state" data-tv-status></div><div data-tv-results></div>`;
+}
+
+function discoverView() {
+  return `<div class="page-heading"><h1>Discover</h1><p>Search TVmaze and add programmes with their seasons and episodes.</p></div>
+    ${searchForm(discoverSearch?.query)}${attribution()}`;
+}
+
+function programmeFacts(show) {
+  return [show.premiered.slice(0, 4), show.network, show.type, show.language, ...show.genres].filter(Boolean).join(' · ');
+}
+
+function showSearchResults(container, entry, localId) {
+  const state = container.querySelector('[data-tv-status]');
+  const results = container.querySelector('[data-tv-results]');
+  state.textContent = entry.warning || `${entry.data.length} ${entry.data.length === 1 ? 'result' : 'results'}`;
+  results.innerHTML = entry.data.length ? `<div class="programme-grid">${entry.data.map(show => {
+    const existing = library.series.find(series => series.tvmazeId === show.id);
+    const action = existing
+      ? localId ? '<button class="button small secondary" type="button" disabled>Already in Library</button>'
+        : `<button class="button small secondary" type="button" data-open="${escape(existing.id)}">In Library</button>`
+      : `<button type="button" class="button small secondary" data-maze-add="${show.id}" ${storageError ? 'disabled' : ''}>${localId ? 'Select Programme' : 'Add to Library'}</button>`;
+    return `<article class="programme-card panel">
+      ${artwork(show.poster, 'poster', `Poster for ${show.name}`)}
+      <div class="programme-card-copy"><h3>${escape(show.name)}</h3>
+      <p class="series-meta">${escape(programmeFacts(show) || 'Programme details unavailable')}</p>
+      <div class="actions">${action}</div>${attribution(show)}</div></article>`;
+  }).join('')}</div>` : emptyPanel('search', 'No programmes found', 'Try another title or a shorter search.');
+}
+
+function bindTvSearch(container, localId) {
+  const form = container.querySelector('[data-tv-search]');
+  const state = container.querySelector('[data-tv-status]');
+  const results = container.querySelector('[data-tv-results]');
+  const submit = form.querySelector('button');
+  if (!localId && discoverSearch) showSearchResults(container, discoverSearch.entry);
+  else state.textContent = navigator.onLine ? 'Enter a programme title to find it on TVmaze.' : 'Offline. Previously saved searches are available.';
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const query = form.elements.query.value.trim();
+    if (!query) {
+      state.textContent = 'Enter a programme title to search.';
+      return;
+    }
+    const repeat = form.dataset.lastQuery === query;
+    form.dataset.lastQuery = query;
+    state.textContent = 'Searching TVmaze…';
+    results.replaceChildren();
+    submit.disabled = true;
+    try {
+      const entry = await searchTvmaze(query, { refresh: repeat });
+      if (!form.isConnected) return;
+      if (!localId) discoverSearch = { query, entry };
+      showSearchResults(container, entry, localId);
+    } catch (error) {
+      if (form.isConnected) state.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+}
+
+function openLinkSearch(localId) {
+  const series = findSeries(localId);
+  if (!series || series.tvmazeId || storageError) return;
+  modal('Link to TVmaze', `<div data-link-for="${escape(localId)}">
+    <p class="dialog-description">Choose the TVmaze record for “${escape(series.title)}”. Existing episodes and viewing progress will be kept.</p>
+    ${searchForm(series.title)}${attribution()}</div>`, '[name="query"]');
+  bindTvSearch(dialogBody.querySelector('[data-link-for]'), localId);
+}
+
+function syncMessage(entry, skipped) {
+  const parts = [];
+  if (entry.warning) parts.push(entry.warning);
+  if (!entry.data.hasEpisodes) parts.push('TVmaze did not provide a numbered episode list.');
+  if (entry.data.omitted) parts.push(`${entry.data.omitted} unnumbered or unsupported episode entries were skipped.`);
+  if (skipped) parts.push(`${skipped} TVmaze entries could not be added because of existing episode numbering or library limits.`);
+  return parts.join(' ');
+}
+
+function saveProgramme(entry, localId) {
+  const { show } = entry.data;
+  const prior = localId === undefined ? undefined : findSeries(localId);
+  const duplicate = library.series.find(series => series.tvmazeId === show.id && series.id !== localId);
+  if (duplicate || (localId !== undefined && (!prior || (prior.tvmazeId && prior.tvmazeId !== show.id)))) {
+    tell(duplicate ? 'This TVmaze programme is already in your library.' : 'This series changed. Open it again before linking.');
+    return false;
+  }
+  const { series, skipped } = seriesFromTvmaze(entry.data, prior);
+  // Manual IDs are user-provided, so avoid a collision with an unlinked import.
+  if (!prior && findSeries(series.id)) series.id = crypto.randomUUID();
+  const next = { ...library, series: prior
+    ? library.series.map(item => item.id === prior.id ? series : item) : [...library.series, series] };
+  const message = prior?.tvmazeId ? 'TVmaze information refreshed. Viewing progress kept.'
+    : prior ? 'Series linked to TVmaze. Viewing progress kept.' : 'TVmaze programme added.';
+  if (!commit(next, message, { noChangeMessage: prior?.tvmazeId ? message : undefined })) return false;
+  const syncNote = [prior?.tvmazeId ? message : '', syncMessage(entry, skipped)].filter(Boolean).join(' ');
+  render();
+  openDetail(series.id, { syncNote });
+  return true;
+}
+
+async function chooseProgramme(button) {
+  const id = Number(button.dataset.mazeAdd);
+  const link = button.closest('[data-link-for]');
+  const localId = link?.dataset.linkFor;
+  const state = (link || main).querySelector('[data-tv-status]');
+  if (!state || storageError) return;
+  button.disabled = true;
+  state.textContent = 'Loading programme and episodes…';
+  try {
+    const entry = await loadProgramme(id);
+    if (!button.isConnected || (link ? !dialog.open : dialog.open)) return;
+    if (link) {
+      const nodes = [...dialogBody.children];
+      confirmChange({
+        title: 'Link this programme?',
+        message: `Link to “${entry.data.show.name}”${entry.data.show.premiered ? ` (${entry.data.show.premiered.slice(0, 4)})` : ''}? Existing unlinked episodes will be matched by season and episode number.`,
+        label: 'Link Programme',
+        back: () => {
+          dialogBody.replaceChildren(...nodes);
+          state.textContent = '';
+          button.focus();
+        },
+        action: () => saveProgramme(entry, localId),
+      });
+    } else if (!saveProgramme(entry)) state.textContent = document.querySelector('#notice-text').textContent;
+  } catch (error) {
+    if (button.isConnected) state.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function upcomingView() {
+  return `<div class="page-heading"><h1>Upcoming</h1><p>Upcoming episodes for linked programmes. Air times use your device’s time zone.</p></div>
+    <div id="upcoming-results" aria-busy="true"><p class="tv-state" role="status">Loading saved schedules…</p></div>${attribution()}`;
+}
+
+function calendarDay(now) {
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+}
+
+function dateLabel(episode) {
+  if (episode.airstamp !== null) {
+    return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(episode.airstamp);
+  }
+  if (!episode.airdate) return '';
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(episode.airdate));
+}
+
+function episodeMayShow(episode) {
+  return !library.settings.spoilerProtection || episode?.watched === true;
+}
+
+async function drawUpcoming() {
+  const container = main.querySelector('#upcoming-results');
+  const linked = library.series.filter(series => series.tvmazeId);
+  const sources = await Promise.all(linked.map(async series => ({ series, entry: await readProgramme(series.tvmazeId) })));
+  if (!container?.isConnected) return;
+  const now = new Date();
+  const today = calendarDay(now);
+  const dated = [];
+  const undated = [];
+  for (const { series, entry } of sources) {
+    if (!entry) continue;
+    const { episodes, nextEpisode, nextEpisodeId } = entry.data;
+    const known = new Map(series.seasons.flatMap(season => season.episodes
+      .filter(episode => episode.tvmazeId).map(episode => [episode.tvmazeId, episode])));
+    for (const episode of nextEpisode ? [...episodes, nextEpisode] : episodes) {
+      const { airstamp, airdate } = episode;
+      const day = airstamp === null ? airdate : calendarDay(new Date(airstamp));
+      const row = { series, episode, day, visible: episodeMayShow(known.get(episode.id)) };
+      if (airstamp === null ? day >= today : airstamp >= now.getTime()) dated.push(row);
+      else if (!day && episode.id === nextEpisodeId) undated.push(row);
+    }
+  }
+  const sortTime = row => row.episode.airstamp ?? Number.MAX_SAFE_INTEGER;
+  dated.sort((a, b) => a.day.localeCompare(b.day) || sortTime(a) - sortTime(b) || a.series.title.localeCompare(b.series.title));
+
+  const rows = items => items.map(({ series, episode, day, visible }) => {
+    const dateTime = episode.airstamp === null ? day : new Date(episode.airstamp).toISOString();
+    const schedule = dateTime
+      ? `<time datetime="${dateTime}" class="schedule-date">${dateLabel(episode)}${episode.airstamp === null ? ' · Time TBA' : ''}</time>`
+      : '<span class="schedule-date">Air date to be announced</span>';
+    return `<li class="schedule-row panel">
+      <div><h3><button type="button" class="text-button" data-open="${escape(series.id)}">${escape(series.title)}</button></h3>
+        <p>${episode.season && episode.number ? `Season ${episode.season} · Episode ${episode.number}` : 'Next episode'}${visible && episode.name ? ` · ${escape(episode.name)}` : ''}</p></div>
+      ${schedule}</li>`;
+  }).join('');
+  const state = navigator.onLine ? 'Schedules use saved TVmaze data. Refresh a programme to check for changes.'
+    : 'Offline. Showing saved schedules.';
+  container.setAttribute('aria-busy', 'false');
+  container.innerHTML = linked.length ? `<p class="tv-state" role="status">${state}</p>
+    ${dated.length ? `<ul class="schedule-list">${rows(dated)}</ul>` : ''}
+    ${undated.length ? `<section class="dashboard-section"><h2>Air date to be announced</h2><ul class="schedule-list">${rows(undated)}</ul></section>` : ''}
+    ${!dated.length && !undated.length ? emptyPanel('calendar', 'No upcoming episodes in saved schedules', 'Refresh a linked programme to check for new air dates.') : ''}
+    <details class="panel schedule-programmes"><summary>Refresh a programme schedule</summary><div class="actions">
+      ${sources.map(({ series, entry }) => `<button type="button" class="button secondary small" data-open="${escape(series.id)}" title="${entry ? `Saved ${new Date(entry.savedAt).toLocaleDateString()}` : 'Schedule not cached'}">${escape(series.title)}</button>`).join('')}
+    </div></details>`
+    : emptyPanel('calendar', 'No linked programmes', 'Add programmes from Discover or link an existing series to TVmaze.',
+      '<a href="#discover" class="button secondary">Search Discover</a>');
+}
+
+function programmeDetail(entry) {
+  if (!entry) return '<p class="field-help">No TVmaze details are saved on this device. Refresh when online.</p>';
+  const { show, hasEpisodes, omitted } = entry.data;
+  return `<div class="programme-summary panel">
+    ${artwork(show.poster, 'poster detail-poster', `Poster for ${show.name}`)}
+    <div><h3>${escape(show.name)}</h3><p class="series-meta">${escape(programmeFacts(show) || 'Programme details unavailable')}</p>
+    ${!library.settings.spoilerProtection && show.summary ? `<p class="programme-synopsis">${escape(show.summary)}</p>` : ''}
+    ${attribution(show)}
+    ${show.artwork ? `<a class="quiet-link" href="${escape(show.artwork)}" target="_blank" rel="noopener noreferrer">View full poster</a>` : ''}
+    <p class="series-meta">${navigator.onLine ? 'Saved' : 'Offline · Saved'} ${escape(new Date(entry.savedAt).toLocaleString())}</p>
+    ${!hasEpisodes || omitted ? `<p class="field-help">${escape(syncMessage(entry, 0))}</p>` : ''}</div></div>`;
+}
+
+function paintProgrammeDetail(detail, entry) {
+  detail.querySelector('[data-programme-info]').innerHTML = programmeDetail(entry);
+  if (!entry) return;
+  const map = new Map(entry.data.episodes.map(episode => [episode.id, episode]));
+  for (const slot of detail.querySelectorAll('[data-provider-episode]')) {
+    const episode = map.get(Number(slot.dataset.providerEpisode));
+    if (!episode) continue;
+    const row = slot.closest('.episode');
+    const title = row.querySelector('[data-episode-title]');
+    // A manually authored title takes precedence over the provider title.
+    if (!title.textContent && episode.name) title.textContent = ` · ${episode.name}`;
+    slot.innerHTML = `${episode.image ? artwork(episode.image, 'episode-art', '') : ''}
+      ${episode.summary ? `<p>${escape(episode.summary)}</p>` : ''}`;
+    slot.hidden = !episode.image && !episode.summary;
+  }
+}
+
+async function refreshProgramme(detail, series) {
+  const status = detail.querySelector('[data-sync-state]');
+  const button = detail.querySelector('[data-refresh]');
+  button.disabled = true;
+  status.textContent = 'Refreshing TVmaze information…';
+  try {
+    const entry = await loadProgramme(series.tvmazeId, { refresh: true });
+    if (!dialog.open || !detail.isConnected) return;
+    if (entry.warning) {
+      status.textContent = entry.warning;
+      paintProgrammeDetail(detail, entry);
+    } else if (!saveProgramme(entry, series.id)) status.textContent = document.querySelector('#notice-text').textContent;
+  } catch (error) {
+    if (detail.isConnected) status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function settingsView() {
   return `<div class="page-heading"><h1>Settings</h1><p>Manage spoilers and make a copy of your library.</p></div>
     <section class="panel setting"><span class="setting-icon">${icon('shield')}</span><div class="setting-copy">
-      <h2>Spoiler protection</h2><p>Hide episode titles until you choose to reveal them.</p></div>
+      <h2>Spoiler protection</h2><p>Hide titles, descriptions and images for unwatched episodes.</p></div>
       <label class="switch"><input id="spoilers" aria-label="Spoiler protection" type="checkbox" ${library.settings.spoilerProtection ? 'checked' : ''} ${storageError ? 'disabled' : ''}><span></span></label>
     </section>
     <section class="panel setting stack-mobile"><span class="setting-icon">${icon('download')}</span><div class="setting-copy">
@@ -235,10 +505,11 @@ function settingsView() {
       <div class="actions">
         <button type="button" class="button secondary" data-export ${unavailable ? 'disabled' : ''}>${storageError ? 'Download saved data' : 'Download Backup'}</button>
         <button type="button" class="button secondary" data-file="restore" ${unavailable ? 'disabled' : ''}>Restore Backup</button>
+        ${!storageError ? '<button type="button" class="button secondary" data-export="legacy">Download V1.0-compatible Backup</button>' : ''}
       </div>
     </section>
     <section class="panel setting stack-mobile"><span class="setting-icon">${icon('upload')}</span><div class="setting-copy">
-      <h2>Import collection</h2><p>Add a V1 collection JSON file to your library. Existing series and settings are kept.</p></div>
+      <h2>Import collection</h2><p>Add a V1.0 or V1.1 collection JSON file to your library. Existing series and settings are kept.</p></div>
       <button type="button" class="button secondary" data-file="import" ${storageError ? 'disabled' : ''}>Import Collection</button>
     </section>
     <a class="quiet-link settings-about" href="#about">About My TV Tracker ${icon('arrow')}</a>
@@ -250,19 +521,25 @@ function aboutView() {
     <section class="panel about-panel"><h2>Version ${VERSION}</h2>
       <p>My TV Tracker is a personal TV watchlist. Your library, episode progress and preferences are stored in this browser. You can download a JSON backup from Settings.</p>
     </section>
-    <section class="panel about-panel"><h2>Changelog</h2><h3>${VERSION} · Foundation</h3>
+    <section class="panel about-panel"><h2>Changelog</h2><h3>${VERSION} · Live television integration</h3>
+      <p>TVmaze search, artwork, programme linking, refresh and upcoming episodes. Existing libraries and V1.0 backups can be opened directly.</p>
+      <h3>1.0.0 · Foundation</h3>
       <p>Manual library management, episode and season tracking, spoiler protection, collection import, backup and restore, and offline support.</p>
     </section>
     <section class="panel about-panel"><h2>Development roadmap</h2><ul>
-      <li>Connect a live television database for Discover and Upcoming.</li>
+      <li>Improve schedule filters and programme discovery.</li>
       <li>Map the existing collection to the V1 import format when it is supplied.</li>
-    </ul></section>`;
+    </ul></section>
+    <section class="panel about-panel"><h2>Programme data</h2>
+      <p>Programme data is provided by TVmaze under CC BY-SA 4.0. Artwork is displayed from TVmaze. Descriptions are displayed as plain text and some fields are shortened. Search terms and requested programme IDs go directly to TVmaze. Viewing progress, library backups and settings stay on this device.</p>
+      ${attribution()}</section>`;
 }
 
 function render({ focus = false } = {}) {
   currentPage = page();
   document.querySelector('#location-label').textContent = pages[currentPage];
-  document.querySelector('#location-icon').innerHTML = icon(currentPage === 'about' ? 'info' : currentPage);
+  const locationIcon = { about: 'info', discover: 'compass', upcoming: 'calendar' };
+  document.querySelector('#location-icon').innerHTML = icon(locationIcon[currentPage] || currentPage);
   document.querySelectorAll('.nav a, .about-link').forEach(link => {
     if (link.hash === `#${currentPage}`) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
@@ -270,12 +547,15 @@ function render({ focus = false } = {}) {
   document.querySelector('#add-series').disabled = Boolean(storageError);
   document.title = currentPage === 'home' ? 'My TV Tracker' : `${pages[currentPage]} | My TV Tracker`;
   const content = {
-    home: homeView, library: libraryView, discover: () => integrationView('discover'),
-    upcoming: () => integrationView('upcoming'), settings: settingsView, about: aboutView,
+    home: homeView, library: libraryView, discover: discoverView,
+    upcoming: upcomingView, settings: settingsView, about: aboutView,
   }[currentPage]();
   main.innerHTML = (storageError ? `<div class="storage-error" role="alert">${escape(storageError)}
     ${unavailable ? 'Check your browser storage settings.' : 'Download the saved data in Settings before replacing it with a valid backup.'}</div>` : '') + content;
+  if (currentPage === 'home') showCardPosters(main);
   if (currentPage === 'library') drawResults();
+  if (currentPage === 'discover') bindTvSearch(main);
+  if (currentPage === 'upcoming') drawUpcoming();
   if (focus) main.focus({ preventScroll: true });
 }
 
@@ -297,11 +577,14 @@ function modal(title, body, focusSelector) {
 }
 
 function closeDialog() {
-  if (dialog.open) dialog.close();
+  if (!dialog.open) return;
+  dialog.close();
+  dialogBody.replaceChildren();
 }
 
 dialog.addEventListener('close', () => {
   if (dialog.open) return;
+  dialogBody.replaceChildren();
   const target = opener?.isConnected && !opener.disabled ? opener : main;
   target.focus({ preventScroll: true });
   opener = null;
@@ -323,7 +606,7 @@ function confirmChange({ title, message, label, action, back, danger = false, ex
 }
 
 function seasonFields(season = { number: '', episodes: [] }, original = '') {
-  const titles = season.episodes.map(episode => episode.title).join('\n').replace(/\n+$/, '');
+  const titles = season.episodes.map(episode => episodeMayShow(episode) ? episode.title : '').join('\n').replace(/\n+$/, '');
   const editor = document.createElement('fieldset');
   editor.className = 'season-fields';
   editor.dataset.original = original;
@@ -332,7 +615,7 @@ function seasonFields(season = { number: '', episodes: [] }, original = '') {
     <label>Episode count<input name="episodeCount" type="number" min="0" max="500" step="1" required value="${season.episodes.length}"></label>
     <button type="button" class="icon-button" aria-label="Remove season" data-remove-season>${icon('close')}</button>
     </div><details><summary>Episode titles (optional)</summary>
-    <label class="title-lines">One title per line, in episode order. Blank lines leave episodes unnamed.
+    <label class="title-lines">One title per line, in episode order. With spoiler protection on, blank lines preserve hidden titles.
       <textarea rows="3" name="episodeTitles" placeholder="Optional episode titles"></textarea>
     </label></details>`;
   // Assign through the DOM so editor text is never interpreted as markup.
@@ -411,15 +694,18 @@ function openEditor(id) {
       let lastNumber = existing.at(-1)?.number || 0;
       const episodes = Array.from({ length: count }, (_, index) => ({
         number: existing[index]?.number ?? ++lastNumber,
-        title: titleInput.value === titleInput.defaultValue ? existing[index]?.title || '' : titles[index] || '',
+        title: titleInput.value === titleInput.defaultValue || (!titles[index] && !episodeMayShow(existing[index]))
+          ? existing[index]?.title || '' : titles[index] || '',
         watched: existing[index]?.watched ?? false,
+        ...(existing[index]?.tvmazeId ? { tvmazeId: existing[index].tvmazeId } : {}),
       }));
       seasons.push({ number, episodes });
     }
     seasons.sort((a, b) => a.number - b.number);
     const next = structuredClone(library);
     const series = { id: original?.id || crypto.randomUUID(), title,
-      viewingStatus: data.get('viewingStatus'), productionStatus: data.get('productionStatus'), seasons };
+      viewingStatus: data.get('viewingStatus'), productionStatus: data.get('productionStatus'), seasons,
+      ...(original?.tvmazeId ? { tvmazeId: original.tvmazeId } : {}) };
     if (original) next.series[next.series.findIndex(item => item.id === id)] = series;
     else next.series.push(series);
     const save = () => {
@@ -461,7 +747,7 @@ function showProgressError(container) {
   error.hidden = false;
 }
 
-function openDetail(id, { expanded, target, scroll = 0 } = {}) {
+function openDetail(id, { expanded, target, scroll = 0, syncNote = '' } = {}) {
   const series = findSeries(id);
   if (!series) return;
   const progress = episodeCounts(series);
@@ -472,11 +758,14 @@ function openDetail(id, { expanded, target, scroll = 0 } = {}) {
     const watched = season.episodes.filter(episode => episode.watched).length;
     const total = season.episodes.length;
     const episodes = season.episodes.map(episode => {
-      const displayTitle = library.settings.spoilerProtection ? '' : episode.title;
+      const visible = episodeMayShow(episode);
+      const displayTitle = visible && episode.title ? ` · ${escape(episode.title)}` : '';
+      const providerSlot = visible && episode.tvmazeId
+        ? `<div class="episode-details" data-provider-episode="${episode.tvmazeId}" hidden></div>` : '';
       return `<li class="episode"><label>
         <input type="checkbox" data-episode="${episode.number}" ${episode.watched ? 'checked' : ''}>
-        <span>Episode ${episode.number}${displayTitle ? ` <span class="episode-title">· ${escape(displayTitle)}</span>` : ''}</span>
-      </label><button type="button" class="button small secondary" data-through="${episode.number}" aria-label="Watched up to here, season ${season.number} episode ${episode.number}">Watched up to here</button></li>`;
+        <span>Episode ${episode.number}<span class="episode-title" data-episode-title>${displayTitle}</span></span>
+      </label><button type="button" class="button small secondary" data-through="${episode.number}" aria-label="Watched up to here, season ${season.number} episode ${episode.number}">Watched up to here</button>${providerSlot}</li>`;
     }).join('');
     return `<details class="season" data-season="${season.number}" ${openSeasons.includes(season.number) ? 'open' : ''}>
       <summary><span>Season ${season.number}</span><small>${watched} / ${total} watched</small>${icon('chevron')}</summary>
@@ -486,22 +775,34 @@ function openDetail(id, { expanded, target, scroll = 0 } = {}) {
   }).join('');
 
   modal(series.title, `<div class="detail" data-series-id="${escape(id)}">
+    ${series.tvmazeId ? '<div data-programme-info><p class="field-help">Loading saved TVmaze details…</p></div>' : ''}
     <div class="detail-summary"><span class="pill ${series.viewingStatus}">${VIEWING[series.viewingStatus]}</span>
       <span>Production: ${PRODUCTION[series.productionStatus]}</span></div>
     <div class="detail-progress"><span>${progress.watched} of ${progress.total} episodes watched</span>
       <strong>${progress.percent}%</strong></div>
     <progress max="100" value="${progress.percent}" aria-label="Series viewing progress"></progress>
     <div class="actions detail-actions"><button type="button" class="button secondary small" data-edit>Edit Series</button>
+      ${series.tvmazeId ? '<button type="button" class="button secondary small" data-refresh>Refresh from TVmaze</button>'
+        : '<button type="button" class="button secondary small" data-link>Link to TVmaze</button>'}
       ${progress.total ? `<button type="button" class="button secondary small" data-series-mark="${progress.watched !== progress.total}">${progress.watched === progress.total ? 'Unmark all episodes' : 'Mark series watched'}</button>` : ''}
       ${undo ? '<button type="button" class="button secondary small" data-undo>Undo Last Change</button>' : ''}
       <button type="button" class="button small text-danger" data-delete>Remove Series</button></div>
     <p class="form-error" role="alert" hidden></p>
+    ${series.tvmazeId ? `<p class="tv-state sync-state" data-sync-state role="status">${escape(syncNote)}</p>` : ''}
     <div class="season-list">${seasons || '<p class="field-help">Edit the series to add seasons and episodes.</p>'}</div>
     </div>`, target);
   dialog.scrollTop = scroll;
 
   const detail = dialogBody.querySelector('.detail');
   detail.querySelector('[data-edit]').onclick = () => openEditor(id);
+  if (series.tvmazeId) {
+    detail.querySelector('[data-refresh]').onclick = () => refreshProgramme(detail, series);
+    readProgramme(series.tvmazeId).then(entry => {
+      if (detail.isConnected && dialog.open) paintProgrammeDetail(detail, entry);
+    });
+  } else {
+    detail.querySelector('[data-link]').onclick = () => openLinkSearch(id);
+  }
   detail.querySelector('[data-undo]')?.addEventListener('click', () => undoButton.click());
   detail.querySelector('[data-delete]').onclick = () => {
     const expanded = currentSeasons();
@@ -570,13 +871,13 @@ function openDetail(id, { expanded, target, scroll = 0 } = {}) {
   });
 }
 
-function exportBackup() {
+function exportBackup(legacy = false) {
   if (unavailable) return;
-  const contents = storageError ? storedRaw : JSON.stringify(library, null, 2);
+  const contents = storageError ? storedRaw : JSON.stringify(legacy ? legacyBackup(library) : library, null, 2);
   const blob = new Blob([contents], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
-  const format = storageError ? 'recovery' : 'backup';
+  const format = storageError ? 'recovery' : legacy ? 'v1.0-backup' : 'backup';
   link.download = `my-tv-tracker-${format}-${new Date().toISOString().slice(0, 10)}.json`;
   link.href = url;
   link.click();
@@ -602,12 +903,13 @@ async function readJson(file, mode) {
       return true;
     };
     const count = library.series.length;
+    const versionNote = restoring && data.schemaVersion === 1 ? ' This V1.0 backup will be upgraded when saved.' : '';
     confirmChange({
       title: restoring ? 'Restore backup?' : 'Import collection?',
       message: restoring
         ? (storageError
           ? `Replace the unreadable saved data with ${incoming} series and the settings from this file?`
-          : `Replace your current library of ${count} series and its settings with ${incoming} series and the settings from this file?`)
+          : `Replace your current library of ${count} series and its settings with ${incoming} series and the settings from this file?${versionNote}`)
         : `Add ${incoming} series to your current library of ${count} series?`,
       label: restoring ? 'Restore Backup' : 'Import Collection',
       danger: restoring,
@@ -667,9 +969,25 @@ document.addEventListener('click', event => {
     input.dataset.mode = control.dataset.file;
     input.click();
   }
-  if (control.matches('[data-export]')) exportBackup();
+  if (control.matches('[data-export]')) exportBackup(control.dataset.export === 'legacy');
+  if (control.matches('[data-maze-add]')) chooseProgramme(control);
   if (control.matches('[data-close]')) closeDialog();
 });
+
+document.addEventListener('error', event => {
+  if (event.target instanceof HTMLImageElement) {
+    const image = event.target;
+    if (image.closest('.artwork')) image.hidden = true;
+  }
+}, true);
+
+for (const event of ['online', 'offline']) {
+  window.addEventListener(event, () => {
+    if (currentPage === 'upcoming') drawUpcoming();
+    const state = main.querySelector('[data-tv-status]');
+    if (state && !navigator.onLine) state.textContent = 'Offline. Previously saved searches are available.';
+  });
+}
 
 window.addEventListener('hashchange', () => {
   closeDialog();

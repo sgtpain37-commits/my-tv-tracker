@@ -1,12 +1,15 @@
 // Change the cache version when releasing any change to a precached file.
 const prefix = `my-tv-tracker:${self.registration.scope}:`;
-const cacheName = `${prefix}1.0.0`;
+const cacheName = `${prefix}1.1.0-2`;
 const shell = [
-  './index.html', './styles.css', './app.js', './model.js', './manifest.webmanifest',
+  './index.html', './styles.css', './app.js', './model.js', './tvmaze.js', './manifest.webmanifest',
   './assets/hero.webp', './assets/icon-192.png', './assets/icon-512.png', './assets/icon-maskable-512.png',
 ];
 const scope = new URL(self.registration.scope);
 const index = new URL('./index.html', scope).href;
+const artworkCache = `my-tv-tracker-tvmaze:${scope.href}:artwork-v1`;
+const artworkOrigin = 'https://static.tvmaze.com';
+const artworkLimit = 180;
 const cachedURLs = new Set(shell.map(path => new URL(path, scope).href));
 
 self.addEventListener('install', event => {
@@ -26,6 +29,11 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
+  if (event.request.destination === 'image' && event.request.mode === 'cors'
+      && url.origin === artworkOrigin && url.pathname.startsWith('/uploads/images/')) {
+    event.respondWith(serveArtwork(event.request));
+    return;
+  }
   const appNavigation = event.request.mode === 'navigate'
     && url.origin === scope.origin
     && (url.pathname === scope.pathname || url.pathname === new URL(index).pathname);
@@ -35,3 +43,26 @@ self.addEventListener('fetch', event => {
     return await cache.match(appNavigation ? index : event.request) || fetch(event.request);
   })());
 });
+
+async function serveArtwork(request) {
+  try {
+    const cache = await caches.open(artworkCache).catch(() => null);
+    const saved = await cache?.match(request).catch(() => null);
+    if (saved) return saved;
+    const response = await fetch(request);
+    if (cache && response.ok && !response.redirected && response.headers.get('Content-Type')?.startsWith('image/')) {
+      try {
+        await cache.put(request, response.clone());
+        const keys = await cache.keys();
+        if (keys.length > artworkLimit) {
+          await Promise.all(keys.slice(0, keys.length - artworkLimit).map(key => cache.delete(key)));
+        }
+      } catch {
+        // Display the image even when the browser cannot retain it offline.
+      }
+    }
+    return response;
+  } catch {
+    return Response.error();
+  }
+}
