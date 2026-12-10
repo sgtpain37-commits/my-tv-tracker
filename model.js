@@ -1,4 +1,4 @@
-export const VERSION = '1.1.0';
+export const VERSION = '1.1.1';
 export const SCHEMA_VERSION = 2;
 export const STORAGE_KEY = 'my-tv-tracker';
 export const VIEWING = {
@@ -148,7 +148,7 @@ export function legacyBackup(library) {
 }
 
 export function seriesFromTvmaze(bundle, existing) {
-  const { show, episodes } = bundle;
+  const { show, episodes, seasons: providerSeasons = [] } = bundle;
   const series = existing ? structuredClone(existing) : {
     id: `tvmaze-${show.id}`, title: show.name, viewingStatus: 'awaiting',
     productionStatus: 'unknown', seasons: [],
@@ -164,10 +164,23 @@ export function seriesFromTvmaze(bundle, existing) {
   ]));
   const linked = new Set(series.seasons.flatMap(season => season.episodes.map(episode => episode.tvmazeId)));
   let skipped = 0;
-  for (const episode of episodes) {
+  // Allocate positions for unnumbered specials after regular episodes so all
+  // existing positions, provider IDs and progress keep their meaning.
+  const ordered = [...episodes.filter(episode => !episode.special), ...episodes.filter(episode => episode.special)];
+  for (const episode of ordered) {
     if (linked.has(episode.id)) continue;
     let season = seasons.get(episode.season);
-    const prior = positions.get(episode.season)?.get(episode.number);
+    const occupied = positions.get(episode.season);
+    let number = episode.number;
+    if (episode.special && number === null) {
+      number = 9000;
+      while (occupied?.has(number)) number++;
+      if (number > 9999) {
+        skipped++;
+        continue;
+      }
+    }
+    const prior = occupied?.get(number);
     if (prior) {
       if (prior.tvmazeId) skipped++;
       else {
@@ -186,14 +199,45 @@ export function seriesFromTvmaze(bundle, existing) {
       positions.set(episode.season, new Map());
       series.seasons.push(season);
     }
-    const added = { number: episode.number, title: '', watched: false, tvmazeId: episode.id };
+    const added = { number, title: '', watched: false, tvmazeId: episode.id };
     season.episodes.push(added);
-    positions.get(episode.season).set(episode.number, added);
+    positions.get(episode.season).set(number, added);
     linked.add(episode.id);
+  }
+  for (const { number } of providerSeasons) {
+    if (!seasons.has(number) && seasons.size < 100) {
+      const season = { number, episodes: [] };
+      series.seasons.push(season);
+      seasons.set(number, season);
+    }
   }
   series.seasons.sort((a, b) => a.number - b.number);
   for (const season of series.seasons) season.episodes.sort((a, b) => a.number - b.number);
   return { series, skipped };
+}
+
+export function transferTvmazeLink(library, bundle, targetId, sourceId) {
+  const target = library.series.find(series => series.id === targetId);
+  const source = library.series.find(series => series.id === sourceId);
+  if (!target || target.tvmazeId || source?.tvmazeId !== bundle.show.id) {
+    throw new Error('The TVmaze link changed. Open the manual entry and try again.');
+  }
+  const { series, skipped } = seriesFromTvmaze(bundle, target);
+  // Keep the source as a manual entry. Provider IDs belong to the sole linked
+  // entry, but its local title, statuses, episode positions and history stay.
+  const { tvmazeId, seasons, ...localSource } = source;
+  const unlinked = {
+    ...localSource,
+    seasons: seasons.map(season => ({
+      ...season,
+      episodes: season.episodes.map(({ tvmazeId, ...episode }) => episode),
+    })),
+  };
+  const next = {
+    ...library,
+    series: library.series.map(item => item === source ? unlinked : item === target ? series : item),
+  };
+  return { next: validateLibrary(next), series, skipped };
 }
 
 export function episodeCounts(series) {
