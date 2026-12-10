@@ -1,4 +1,4 @@
-export const VERSION = '1.1.0';
+export const VERSION = '1.1.1';
 export const SCHEMA_VERSION = 2;
 export const STORAGE_KEY = 'my-tv-tracker';
 export const VIEWING = {
@@ -145,6 +145,38 @@ export function legacyBackup(library) {
       })),
     })),
   };
+}
+
+function titleKey(title) {
+  const value = title.normalize('NFKC').trim();
+  // Only a delimited trailing year is a qualifier. Titles such as "1883"
+  // and "Space 1999" keep their numbers.
+  const suffix = /(?:\((\d{4})\)|\[(\d{4})\]|\s[-–—]\s*(\d{4}))$/.exec(value);
+  const suffixYear = suffix?.[1] || suffix?.[2] || suffix?.[3];
+  const year = suffixYear >= 1800 && suffixYear <= 2199 ? suffixYear : '';
+  const name = (year ? value.slice(0, suffix.index) : value)
+    .normalize('NFKD').toLowerCase().replace(/\p{M}|['’]/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  return { name, year };
+}
+
+export function findTvmazeMatch(library, show) {
+  const linked = library.series.find(series => series.tvmazeId === show.id);
+  if (linked) return { linked, candidates: [] };
+
+  const title = titleKey(show.name);
+  const year = show.premiered?.slice(0, 4) || title.year;
+  const candidates = [];
+  if (title.name) {
+    for (const series of library.series) {
+      // A different provider ID already identifies this as a separate show.
+      if (series.tvmazeId) continue;
+      const local = titleKey(series.title);
+      if (local.name !== title.name || (year && local.year && year !== local.year)) continue;
+      candidates.push({ series, year: local.year });
+    }
+  }
+  if (year) candidates.sort((a, b) => Number(b.year === year) - Number(a.year === year));
+  return { candidates };
 }
 
 export function seriesFromTvmaze(bundle, existing) {

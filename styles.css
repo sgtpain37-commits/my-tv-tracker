@@ -126,7 +126,7 @@ main:focus-visible { outline: none; }
 
 .filter-bar { display: grid; gap: 9px; margin-bottom: 14px; }
 .filter-bar > label { min-width: 0; }
-input:not([type=checkbox],[type=file]), select, textarea {
+input:not([type=checkbox],[type=radio],[type=file]), select, textarea {
   width: 100%; min-width: 0; border: 1px solid #3a4239; border-radius: 8px; min-height: 43px;
   padding: 9px 11px; color: var(--text); background: #171a17; font-size: 1rem;
 }
@@ -304,3 +304,11 @@ form label { display: grid; gap: 5px; font-size: .85rem; font-weight: 670; }
 @media (max-width: 480px) {
   .tv-search { grid-template-columns: 1fr; }
 }
+
+.legacy-matches { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+.legacy-matches legend { padding: 0 5px; color: var(--muted); font-size: .82rem; }
+.legacy-option { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 4px; cursor: pointer; }
+.legacy-option + .legacy-option { border-top: 1px solid var(--line); }
+.legacy-option input { flex: none; width: 18px; height: 18px; accent-color: var(--accent); }
+.legacy-option strong, .legacy-option small { display: block; overflow-wrap: anywhere; }
+.legacy-option small { color: var(--muted); }
