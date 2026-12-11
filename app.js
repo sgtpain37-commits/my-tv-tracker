@@ -1,6 +1,7 @@
 import {
   VERSION, SCHEMA_VERSION, STORAGE_KEY, VIEWING, PRODUCTION, freshLibrary, validateLibrary,
   validateCollection, mergeCollection, episodeCounts, setWatched, legacyBackup, seriesFromTvmaze, findTvmazeMatch, nextToWatch,
+  MAX_SEASON_NUMBER, MAX_EPISODE_NUMBER, isSeasonNumber,
 } from './model.js';
 import { TVMAZE, TVMAZE_LICENSE, searchTvmaze, loadProgramme, readProgramme } from './tvmaze.js';
 
@@ -332,7 +333,7 @@ function syncMessage(entry, skipped) {
   const parts = [];
   if (entry.warning) parts.push(entry.warning);
   if (!entry.data.hasEpisodes) parts.push('TVmaze did not provide a numbered episode list.');
-  if (entry.data.omitted) parts.push(`${entry.data.omitted} unnumbered or unsupported episode entries were skipped.`);
+  if (entry.data.omitted) parts.push(`${entry.data.omitted} unnumbered, unsupported or duplicate episode entries were skipped.`);
   if (skipped) parts.push(`${skipped} TVmaze entries could not be added because of existing episode numbering or library limits.`);
   return parts.join(' ');
 }
@@ -487,7 +488,7 @@ async function drawUpcoming() {
       : '<span class="schedule-date">Air date to be announced</span>';
     return `<li class="schedule-row panel">
       <div><h3><button type="button" class="text-button" data-open="${escape(series.id)}">${escape(series.title)}</button></h3>
-        <p>${episode.season && episode.number ? `Season ${episode.season} · Episode ${episode.number}` : 'Next episode'}${visible && episode.name ? ` · ${escape(episode.name)}` : ''}</p></div>
+        <p>${episode.season !== null && episode.number !== null ? `Season ${episode.season} · Episode ${episode.number}` : 'Next episode'}${visible && episode.name ? ` · ${escape(episode.name)}` : ''}</p></div>
       ${schedule}</li>`;
   }).join('');
   const state = navigator.onLine ? 'Schedules use saved TVmaze data. Refresh a programme to check for changes.'
@@ -580,8 +581,10 @@ function aboutView() {
     <section class="panel about-panel"><h2>Version ${VERSION}</h2>
       <p>My TV Tracker is a personal TV watchlist. Your library, episode progress and preferences are stored in this browser. You can download a JSON backup from Settings.</p>
     </section>
-    <section class="panel about-panel"><h2>Changelog</h2><h3>${VERSION} · Collection import preparation</h3>
-      <p>Up to Date, unknown progress, explicit next episodes, recorded completed seasons and premiere years. Older backups are still supported.</p>
+    <section class="panel about-panel"><h2>Changelog</h2><h3>${VERSION} · Catalogue compatibility</h3>
+      <p>Year-based season numbers and episode 0 are supported in the library, TVmaze catalogues and backups.</p>
+      <h3>1.1.2 · Collection import preparation</h3>
+      <p>Up to Date, unknown progress, explicit next episodes, recorded completed seasons and premiere years.</p>
       <h3>1.1.1 · Duplicate series handling</h3>
       <p>Discover checks TVmaze IDs first and lets you review possible matches in your manual or restored library. Linking keeps your existing viewing progress.</p>
       <h3>1.1.0 · Live television integration</h3>
@@ -674,10 +677,11 @@ function seasonFields(season = { number: '', episodes: [] }, original = '') {
   editor.className = 'season-fields';
   editor.dataset.original = original;
   editor.innerHTML = `<div class="season-form-row">
-    <label>Season number<input name="seasonNumber" type="number" min="1" max="999" step="1" required value="${season.number}"></label>
+    <label>Season number<input name="seasonNumber" type="number" min="1" max="${MAX_SEASON_NUMBER}" step="1" required value="${season.number}"></label>
     <label>Episode count<input name="episodeCount" type="number" min="0" max="500" step="1" required value="${season.episodes.length}"></label>
     <button type="button" class="icon-button" aria-label="Remove season" data-remove-season>${icon('close')}</button>
-    </div><details><summary>Episode titles (optional)</summary>
+    </div><label class="check-row"><input name="includeEpisodeZero" type="checkbox" ${season.episodes[0]?.number === 0 ? 'checked' : ''}>Include episode 0 in this count</label>
+    <details><summary>Episode titles (optional)</summary>
     <label class="title-lines">One title per line, in episode order. With spoiler protection on, blank lines preserve hidden titles.
       <textarea rows="3" name="episodeTitles" placeholder="Optional episode titles"></textarea>
     </label></details>`;
@@ -685,6 +689,22 @@ function seasonFields(season = { number: '', episodes: [] }, original = '') {
   const titleInput = editor.querySelector('textarea');
   titleInput.value = titles;
   titleInput.defaultValue = titles;
+  const includeZero = editor.querySelector('[name="includeEpisodeZero"]');
+  let zeroTitle = '';
+  let originalZeroTitle = '';
+  includeZero.onchange = () => {
+    const current = titleInput.value.split('\n');
+    const defaults = titleInput.defaultValue.split('\n');
+    if (includeZero.checked) {
+      current.unshift(zeroTitle);
+      defaults.unshift(originalZeroTitle);
+    } else {
+      zeroTitle = current.shift();
+      originalZeroTitle = defaults.shift();
+    }
+    titleInput.defaultValue = defaults.join('\n');
+    titleInput.value = current.join('\n');
+  };
   return editor;
 }
 
@@ -704,8 +724,8 @@ function openEditor(id) {
       <legend>Recorded progress</legend>
       <label class="check-row"><input type="checkbox" name="progressUnknown" ${original?.progressUnknown ? 'checked' : ''}>Progress unknown</label>
       <div class="form-grid">
-        <label>Next season (optional)<input type="number" name="nextSeason" min="1" max="999" step="1" value="${original?.nextEpisode?.season ?? ''}"></label>
-        <label>Next episode (optional)<input type="number" name="nextEpisode" min="1" max="9999" step="1" value="${original?.nextEpisode?.episode ?? ''}"></label>
+        <label>Next season (optional)<input type="number" name="nextSeason" min="1" max="${MAX_SEASON_NUMBER}" step="1" value="${original?.nextEpisode?.season ?? ''}"></label>
+        <label>Next episode (optional)<input type="number" name="nextEpisode" min="0" max="${MAX_EPISODE_NUMBER}" step="1" value="${original?.nextEpisode?.episode ?? ''}"></label>
       </div>
       <label>Completed seasons (optional)<input name="completedSeasons" aria-describedby="completed-seasons-help" placeholder="1, 2, 3" value="${original?.completedSeasons?.join(', ') || ''}"></label>
       <p id="completed-seasons-help" class="field-help">Separate season numbers with commas. This record leaves individual episode marks as they are.</p>
@@ -752,11 +772,11 @@ function openEditor(id) {
     if (!title) return showError('Enter a series title.');
     const nextSeason = data.get('nextSeason');
     const nextEpisode = data.get('nextEpisode');
-    if (Boolean(nextSeason) !== Boolean(nextEpisode)) return showError('Enter both the next season and episode, or leave both blank.');
+    if ((nextSeason === '') !== (nextEpisode === '')) return showError('Enter both the next season and episode, or leave both blank.');
     const seasonList = data.get('completedSeasons').trim();
     const completedSeasons = seasonList ? seasonList.split(',').map(number => number.trim()) : [];
-    if (completedSeasons.some(number => !/^\d{1,3}$/.test(number) || Number(number) < 1)) {
-      return showError('Enter completed season numbers from 1 to 999, separated by commas.');
+    if (completedSeasons.some(number => !/^\d{1,4}$/.test(number) || !isSeasonNumber(Number(number)))) {
+      return showError(`Enter completed season numbers from 1 to ${MAX_SEASON_NUMBER}, separated by commas.`);
     }
     const completed = [...new Set(completedSeasons.map(Number))].sort((a, b) => a - b);
     let removed = original?.seasons.reduce((total, season) => total + season.episodes.length, 0) || 0;
@@ -765,23 +785,28 @@ function openEditor(id) {
     for (const row of fieldsContainer.children) {
       const number = Number(row.querySelector('[name="seasonNumber"]').value);
       const count = Number(row.querySelector('[name="episodeCount"]').value);
+      const includeZero = row.querySelector('[name="includeEpisodeZero"]').checked;
+      if (includeZero && count === 0) return showError(`Count episode 0 as one episode in season ${number}.`);
       if (seasonNumbers.has(number)) return showError(`Season ${number} appears more than once.`);
       seasonNumbers.add(number);
       const existing = original?.seasons.find(season => season.number === Number(row.dataset.original))?.episodes || [];
+      const existingZero = existing[0]?.number === 0 ? existing[0] : undefined;
+      const retained = existing.filter(episode => episode.number !== 0);
+      if (includeZero) retained.unshift(existingZero);
       const titleInput = row.querySelector('textarea');
       const titles = titleInput.value.split('\n');
       while (titles.at(-1) === '') titles.pop();
       if (titleInput.value !== titleInput.defaultValue && titles.length > count) {
         return showError(`Season ${number} has more title lines than episodes.`);
       }
-      removed -= Math.min(count, existing.length);
-      let lastNumber = existing.at(-1)?.number || 0;
+      removed -= retained.slice(0, count).filter(Boolean).length;
+      let lastNumber = existing.at(-1)?.number ?? 0;
       const episodes = Array.from({ length: count }, (_, index) => ({
-        number: existing[index]?.number ?? ++lastNumber,
-        title: titleInput.value === titleInput.defaultValue || (!titles[index] && !episodeMayShow(existing[index]))
-          ? existing[index]?.title || '' : titles[index] || '',
-        watched: existing[index]?.watched ?? false,
-        ...(existing[index]?.tvmazeId ? { tvmazeId: existing[index].tvmazeId } : {}),
+        number: retained[index]?.number ?? (includeZero && index === 0 ? 0 : ++lastNumber),
+        title: titleInput.value === titleInput.defaultValue || (!titles[index] && !episodeMayShow(retained[index]))
+          ? retained[index]?.title || '' : titles[index] || '',
+        watched: retained[index]?.watched ?? false,
+        ...(retained[index]?.tvmazeId ? { tvmazeId: retained[index].tvmazeId } : {}),
       }));
       seasons.push({ number, episodes });
     }
@@ -791,7 +816,8 @@ function openEditor(id) {
       viewingStatus: data.get('viewingStatus'), productionStatus: data.get('productionStatus'), seasons,
       ...(original?.tvmazeId ? { tvmazeId: original.tvmazeId } : {}),
       ...(data.get('premiereYear') ? { premiereYear: Number(data.get('premiereYear')) } : {}),
-      ...(data.has('progressUnknown') ? { progressUnknown: true } : {}),
+      ...(data.has('progressUnknown') || Object.hasOwn(original ?? {}, 'progressUnknown')
+        ? { progressUnknown: data.has('progressUnknown') } : {}),
       ...(nextSeason ? { nextEpisode: { season: Number(nextSeason), episode: Number(nextEpisode) } } : {}),
       ...(completed.length ? { completedSeasons: completed } : {}) };
     if (original) next.series[next.series.findIndex(item => item.id === id)] = series;
