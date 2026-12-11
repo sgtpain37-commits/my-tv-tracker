@@ -1,6 +1,6 @@
 import {
-  VERSION, STORAGE_KEY, VIEWING, PRODUCTION, freshLibrary, validateLibrary,
-  validateCollection, mergeCollection, episodeCounts, setWatched, legacyBackup, seriesFromTvmaze, findTvmazeMatch,
+  VERSION, SCHEMA_VERSION, STORAGE_KEY, VIEWING, PRODUCTION, freshLibrary, validateLibrary,
+  validateCollection, mergeCollection, episodeCounts, setWatched, legacyBackup, seriesFromTvmaze, findTvmazeMatch, nextToWatch,
 } from './model.js';
 import { TVMAZE, TVMAZE_LICENSE, searchTvmaze, loadProgramme, readProgramme } from './tvmaze.js';
 
@@ -15,6 +15,7 @@ const paths = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   check: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
   play: '<circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/>',
+  caughtUp: '<path d="M20 12a8 8 0 1 1-2.4-5.7M20 3v5h-5M8.5 12l2.2 2.2 4.8-4.9"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   stop: '<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/>',
   arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
@@ -140,16 +141,31 @@ function emptyPanel(symbol, title, description, action = '') {
     <h3>${title}</h3><p>${description}</p>${action}</div>`;
 }
 
+function nextEpisodeLabel(next) {
+  return `Next: Season ${next.season}, Episode ${next.episode}`;
+}
+
+function progressLabel(series, progress, compact = false) {
+  if (progress.watched === null) return 'Progress unknown';
+  const reported = ['completed', 'up_to_date'].includes(series.viewingStatus) || series.completedSeasons?.length;
+  if (reported && !progress.total) return 'No individual episodes recorded';
+  const marked = reported && progress.watched < progress.total ? ' marked' : '';
+  if (compact) return `${progress.watched} / ${progress.total} episodes${marked}`;
+  return `${progress.watched} of ${progress.total} episodes${marked} watched`;
+}
+
 function seriesCard(series) {
   const progress = episodeCounts(series);
+  const next = (series.nextEpisode || series.viewingStatus === 'watching') && nextToWatch(series);
   return `<article class="series-card panel">
     <div class="series-heading"><div${series.tvmazeId ? ` data-card-poster="${series.tvmazeId}"` : ''}>${artwork('', 'card-poster', '')}</div>
       <div><h3><button class="text-button series-title" type="button" data-open="${escape(series.id)}">${escape(series.title)}</button></h3>
-      <p class="series-meta">${PRODUCTION[series.productionStatus]} · ${series.seasons.length} ${series.seasons.length === 1 ? 'season' : 'seasons'}</p></div>
+      <p class="series-meta">${series.premiereYear ? `${series.premiereYear} · ` : ''}${PRODUCTION[series.productionStatus]} · ${series.seasons.length} ${series.seasons.length === 1 ? 'season' : 'seasons'}</p></div>
     </div>
     <div class="series-progress"><span class="pill ${series.viewingStatus}">${VIEWING[series.viewingStatus]}</span>
-      <span>${progress.watched} / ${progress.total} episodes</span></div>
-    <progress max="100" value="${progress.percent}" aria-label="${escape(series.title)} viewing progress"></progress>
+      <span>${progressLabel(series, progress, true)}</span></div>
+    ${progress.percent === null || !progress.total ? '' : `<progress max="100" value="${progress.percent}" aria-label="${escape(series.title)} viewing progress"></progress>`}
+    ${next ? `<p class="series-meta">${nextEpisodeLabel(next)}</p>` : ''}
   </article>`;
 }
 
@@ -163,7 +179,7 @@ function showCardPosters(container) {
 }
 
 function homeView() {
-  const statIcons = { completed: 'check', watching: 'play', awaiting: 'clock', abandoned: 'stop' };
+  const statIcons = { completed: 'check', watching: 'play', up_to_date: 'caughtUp', awaiting: 'clock', abandoned: 'stop' };
   const stats = Object.entries(VIEWING).map(([key, label]) => {
     const count = library.series.filter(series => series.viewingStatus === key).length;
     return `<a href="#library" class="stat panel ${key}" data-viewing="${key}">
@@ -216,7 +232,7 @@ function drawResults() {
   if (filters.sort === 'recent') matches.reverse();
   else if (filters.sort === 'reverse') matches.sort((a, b) => byTitle(b, a));
   else if (filters.sort === 'progress') {
-    const percentages = new Map(matches.map(series => [series.id, episodeCounts(series).percent]));
+    const percentages = new Map(matches.map(series => [series.id, episodeCounts(series).percent ?? -1]));
     matches.sort((a, b) => percentages.get(b.id) - percentages.get(a.id) || byTitle(a, b));
   } else matches.sort(byTitle);
   main.querySelector('#result-count').textContent = `${matches.length} series`;
@@ -352,7 +368,7 @@ function reviewLegacyMatch(entry, candidates) {
         const { watched, total } = episodeCounts(series);
         return `<label class="legacy-option">
           <input type="radio" name="seriesId" value="${escape(series.id)}" required>
-          <span><strong>${escape(series.title)}</strong><small>${year ? `Premiere year ${year}` : 'No premiere year recorded'} · ${VIEWING[series.viewingStatus]} · ${watched}/${total} watched</small></span>
+          <span><strong>${escape(series.title)}</strong><small>${year ? `Premiere year ${year}` : 'No premiere year recorded'} · ${VIEWING[series.viewingStatus]} · ${watched === null ? 'Progress unknown' : `${watched}/${total} watched`}</small></span>
         </label>`;
       }).join('')}</fieldset>
       <p class="form-error" role="alert" hidden></p>
@@ -544,7 +560,7 @@ function settingsView() {
       <label class="switch"><input id="spoilers" aria-label="Spoiler protection" type="checkbox" ${library.settings.spoilerProtection ? 'checked' : ''} ${storageError ? 'disabled' : ''}><span></span></label>
     </section>
     <section class="panel setting stack-mobile"><span class="setting-icon">${icon('download')}</span><div class="setting-copy">
-      <h2>Backup and restore</h2><p>Download your library and settings as JSON. Restoring a backup replaces the current library and settings.</p></div>
+      <h2>Backup and restore</h2><p>Download your library and settings as JSON. The standard backup keeps all progress fields. Restoring a backup replaces the current library and settings.</p></div>
       <div class="actions">
         <button type="button" class="button secondary" data-export ${unavailable ? 'disabled' : ''}>${storageError ? 'Download saved data' : 'Download Backup'}</button>
         <button type="button" class="button secondary" data-file="restore" ${unavailable ? 'disabled' : ''}>Restore Backup</button>
@@ -552,7 +568,7 @@ function settingsView() {
       </div>
     </section>
     <section class="panel setting stack-mobile"><span class="setting-icon">${icon('upload')}</span><div class="setting-copy">
-      <h2>Import collection</h2><p>Add a V1.0 or V1.1 collection JSON file to your library. Existing series and settings are kept.</p></div>
+      <h2>Import collection</h2><p>Add a schema 1, 2 or 3 collection JSON file to your library. Existing series and settings are kept.</p></div>
       <button type="button" class="button secondary" data-file="import" ${storageError ? 'disabled' : ''}>Import Collection</button>
     </section>
     <a class="quiet-link settings-about" href="#about">About My TV Tracker ${icon('arrow')}</a>
@@ -564,7 +580,9 @@ function aboutView() {
     <section class="panel about-panel"><h2>Version ${VERSION}</h2>
       <p>My TV Tracker is a personal TV watchlist. Your library, episode progress and preferences are stored in this browser. You can download a JSON backup from Settings.</p>
     </section>
-    <section class="panel about-panel"><h2>Changelog</h2><h3>${VERSION} · Duplicate series handling</h3>
+    <section class="panel about-panel"><h2>Changelog</h2><h3>${VERSION} · Collection import preparation</h3>
+      <p>Up to Date, unknown progress, explicit next episodes, recorded completed seasons and premiere years. Older backups are still supported.</p>
+      <h3>1.1.1 · Duplicate series handling</h3>
       <p>Discover checks TVmaze IDs first and lets you review possible matches in your manual or restored library. Linking keeps your existing viewing progress.</p>
       <h3>1.1.0 · Live television integration</h3>
       <p>TVmaze search, artwork, programme linking, refresh and upcoming episodes. Existing libraries and V1.0 backups can be opened directly.</p>
@@ -573,7 +591,7 @@ function aboutView() {
     </section>
     <section class="panel about-panel"><h2>Development roadmap</h2><ul>
       <li>Improve schedule filters and programme discovery.</li>
-      <li>Map the existing collection to the V1 import format when it is supplied.</li>
+      <li>Import the existing collection after it is supplied.</li>
     </ul></section>
     <section class="panel about-panel"><h2>Programme data</h2>
       <p>Programme data is provided by TVmaze under CC BY-SA 4.0. Artwork is displayed from TVmaze. Descriptions are displayed as plain text and some fields are shortened. Search terms and requested programme IDs go directly to TVmaze. Viewing progress, library backups and settings stay on this device.</p>
@@ -679,7 +697,19 @@ function openEditor(id) {
     <div class="form-grid">
       <div><label for="editor-viewing">Viewing status</label><select id="editor-viewing" name="viewingStatus">${options(VIEWING, original?.viewingStatus || 'awaiting')}</select></div>
       <div><label for="editor-production">Production status</label><select id="editor-production" name="productionStatus">${options(PRODUCTION, original?.productionStatus || 'unknown')}</select></div>
+      <div><label for="editor-year">Premiere year (optional)</label><input id="editor-year" name="premiereYear" type="number" min="1800" max="2199" step="1" value="${original?.premiereYear ?? ''}"></div>
     </div>
+    <p class="field-help editor-hint">Up to Date means you’ve watched all currently available episodes and the programme may return.</p>
+    <fieldset class="editor-progress">
+      <legend>Recorded progress</legend>
+      <label class="check-row"><input type="checkbox" name="progressUnknown" ${original?.progressUnknown ? 'checked' : ''}>Progress unknown</label>
+      <div class="form-grid">
+        <label>Next season (optional)<input type="number" name="nextSeason" min="1" max="999" step="1" value="${original?.nextEpisode?.season ?? ''}"></label>
+        <label>Next episode (optional)<input type="number" name="nextEpisode" min="1" max="9999" step="1" value="${original?.nextEpisode?.episode ?? ''}"></label>
+      </div>
+      <label>Completed seasons (optional)<input name="completedSeasons" aria-describedby="completed-seasons-help" placeholder="1, 2, 3" value="${original?.completedSeasons?.join(', ') || ''}"></label>
+      <p id="completed-seasons-help" class="field-help">Separate season numbers with commas. This record leaves individual episode marks as they are.</p>
+    </fieldset>
     <div class="section-head form-section"><h3>Seasons</h3><button type="button" class="button secondary small" data-add-season>${icon('plus')}Add Season</button></div>
     <p class="field-help">Add season numbers and episode counts to track progress. You can add episodes later.</p>
     <div id="season-fields"></div>
@@ -720,6 +750,15 @@ function openEditor(id) {
     const data = new FormData(form);
     const title = data.get('title').trim();
     if (!title) return showError('Enter a series title.');
+    const nextSeason = data.get('nextSeason');
+    const nextEpisode = data.get('nextEpisode');
+    if (Boolean(nextSeason) !== Boolean(nextEpisode)) return showError('Enter both the next season and episode, or leave both blank.');
+    const seasonList = data.get('completedSeasons').trim();
+    const completedSeasons = seasonList ? seasonList.split(',').map(number => number.trim()) : [];
+    if (completedSeasons.some(number => !/^\d{1,3}$/.test(number) || Number(number) < 1)) {
+      return showError('Enter completed season numbers from 1 to 999, separated by commas.');
+    }
+    const completed = [...new Set(completedSeasons.map(Number))].sort((a, b) => a - b);
     let removed = original?.seasons.reduce((total, season) => total + season.episodes.length, 0) || 0;
     const seasons = [];
     const seasonNumbers = new Set();
@@ -750,7 +789,11 @@ function openEditor(id) {
     const next = structuredClone(library);
     const series = { id: original?.id || crypto.randomUUID(), title,
       viewingStatus: data.get('viewingStatus'), productionStatus: data.get('productionStatus'), seasons,
-      ...(original?.tvmazeId ? { tvmazeId: original.tvmazeId } : {}) };
+      ...(original?.tvmazeId ? { tvmazeId: original.tvmazeId } : {}),
+      ...(data.get('premiereYear') ? { premiereYear: Number(data.get('premiereYear')) } : {}),
+      ...(data.has('progressUnknown') ? { progressUnknown: true } : {}),
+      ...(nextSeason ? { nextEpisode: { season: Number(nextSeason), episode: Number(nextEpisode) } } : {}),
+      ...(completed.length ? { completedSeasons: completed } : {}) };
     if (original) next.series[next.series.findIndex(item => item.id === id)] = series;
     else next.series.push(series);
     const save = () => {
@@ -796,12 +839,15 @@ function openDetail(id, { expanded, target, scroll = 0, syncNote = '' } = {}) {
   const series = findSeries(id);
   if (!series) return;
   const progress = episodeCounts(series);
-  const nextSeason = series.seasons.find(season => season.episodes.some(episode => !episode.watched));
-  const openSeasons = expanded ?? [nextSeason?.number ?? series.seasons[0]?.number];
+  const next = nextToWatch(series);
+  const openSeasons = expanded ?? [next?.season ?? series.seasons[0]?.number];
+  const reportedSeasons = series.completedSeasons || [];
 
   const seasons = series.seasons.map(season => {
     const watched = season.episodes.filter(episode => episode.watched).length;
     const total = season.episodes.length;
+    const report = reportedSeasons.includes(season.number) ? 'Recorded complete'
+      : series.progressUnknown ? 'Progress unknown' : `${watched} / ${total} watched`;
     const episodes = season.episodes.map(episode => {
       const visible = episodeMayShow(episode);
       const displayTitle = visible && episode.title ? ` · ${escape(episode.title)}` : '';
@@ -813,7 +859,7 @@ function openDetail(id, { expanded, target, scroll = 0, syncNote = '' } = {}) {
       </label><button type="button" class="button small secondary" data-through="${episode.number}" aria-label="Watched up to here, season ${season.number} episode ${episode.number}">Watched up to here</button>${providerSlot}</li>`;
     }).join('');
     return `<details class="season" data-season="${season.number}" ${openSeasons.includes(season.number) ? 'open' : ''}>
-      <summary><span>Season ${season.number}</span><small>${watched} / ${total} watched</small>${icon('chevron')}</summary>
+      <summary><span>Season ${season.number}</span><small>${report}</small>${icon('chevron')}</summary>
       ${total ? `<div class="season-body"><button type="button" class="button secondary small" data-season-mark="${watched !== total}">${watched === total ? 'Unmark season' : 'Mark season watched'}</button>
         <ol class="episode-list">${episodes}</ol></div>` : '<p class="season-body">No episodes added for this season.</p>'}
       </details>`;
@@ -822,10 +868,14 @@ function openDetail(id, { expanded, target, scroll = 0, syncNote = '' } = {}) {
   modal(series.title, `<div class="detail" data-series-id="${escape(id)}">
     ${series.tvmazeId ? '<div data-programme-info><p class="field-help">Loading saved TVmaze details…</p></div>' : ''}
     <div class="detail-summary"><span class="pill ${series.viewingStatus}">${VIEWING[series.viewingStatus]}</span>
-      <span>Production: ${PRODUCTION[series.productionStatus]}</span></div>
-    <div class="detail-progress"><span>${progress.watched} of ${progress.total} episodes watched</span>
-      <strong>${progress.percent}%</strong></div>
-    <progress max="100" value="${progress.percent}" aria-label="Series viewing progress"></progress>
+      <span>Production: ${PRODUCTION[series.productionStatus]}</span>
+      ${series.premiereYear ? `<span>Premiered ${series.premiereYear}</span>` : ''}</div>
+    <div class="detail-progress"><span>${progressLabel(series, progress)}</span>
+      ${progress.percent === null || !progress.total ? '' : `<strong>${progress.percent}%</strong>`}</div>
+    ${progress.percent === null || !progress.total ? ''
+      : `<progress max="100" value="${progress.percent}" aria-label="Series viewing progress"></progress>`}
+    ${next ? `<p class="detail-progress">${nextEpisodeLabel(next)}</p>` : ''}
+    ${reportedSeasons.length ? `<p class="detail-progress">Recorded completed seasons: ${reportedSeasons.join(', ')}</p>` : ''}
     <div class="actions detail-actions"><button type="button" class="button secondary small" data-edit>Edit Series</button>
       ${series.tvmazeId ? '<button type="button" class="button secondary small" data-refresh>Refresh from TVmaze</button>'
         : '<button type="button" class="button secondary small" data-link>Link to TVmaze</button>'}
@@ -839,6 +889,9 @@ function openDetail(id, { expanded, target, scroll = 0, syncNote = '' } = {}) {
   dialog.scrollTop = scroll;
 
   const detail = dialogBody.querySelector('.detail');
+  if (series.progressUnknown) {
+    for (const input of detail.querySelectorAll('[data-episode]:not(:checked)')) input.indeterminate = true;
+  }
   detail.querySelector('[data-edit]').onclick = () => openEditor(id);
   if (series.tvmazeId) {
     detail.querySelector('[data-refresh]').onclick = () => refreshProgramme(detail, series);
@@ -897,6 +950,7 @@ function openDetail(id, { expanded, target, scroll = 0, syncNote = '' } = {}) {
     const season = Number(control.closest('.season').dataset.season);
     if (!changeProgress({ season, episode: number }, control.checked, `[data-season="${season}"] [data-episode="${number}"]`)) {
       control.checked = !control.checked;
+      control.indeterminate = Boolean(series.progressUnknown && !control.checked);
     }
   });
 
@@ -918,7 +972,13 @@ function openDetail(id, { expanded, target, scroll = 0, syncNote = '' } = {}) {
 
 function exportBackup(legacy = false) {
   if (unavailable) return;
-  const contents = storageError ? storedRaw : JSON.stringify(legacy ? legacyBackup(library) : library, null, 2);
+  let contents;
+  try {
+    contents = storageError ? storedRaw : JSON.stringify(legacy ? legacyBackup(library) : library, null, 2);
+  } catch (error) {
+    tell(error.message);
+    return;
+  }
   const blob = new Blob([contents], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -948,7 +1008,8 @@ async function readJson(file, mode) {
       return true;
     };
     const count = library.series.length;
-    const versionNote = restoring && data.schemaVersion === 1 ? ' This V1.0 backup will be upgraded when saved.' : '';
+    const versionNote = restoring && data.schemaVersion < SCHEMA_VERSION
+      ? ` This schema ${data.schemaVersion} backup will be upgraded when saved.` : '';
     confirmChange({
       title: restoring ? 'Restore backup?' : 'Import collection?',
       message: restoring
