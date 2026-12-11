@@ -2,7 +2,7 @@
 
 **Discover. Watch. Track. Never miss a moment.**
 
-My TV Tracker 1.1.2 is a mobile-first, offline-capable TV watchlist built with HTML, CSS and JavaScript. It uses browser storage and has no runtime dependencies, accounts or API keys. Discover, programme linking and metadata refresh use TVmaze’s public API directly.
+My TV Tracker 1.1.3 is a mobile-first, offline-capable TV watchlist built with HTML, CSS and JavaScript. It uses browser storage and has no runtime dependencies, accounts or API keys. Discover, programme linking and metadata refresh use TVmaze’s public API directly.
 
 ## Run locally
 
@@ -29,13 +29,13 @@ Assets, navigation and the manifest use the app's directory as their base, so th
 
 ## Track viewing
 
-Use **Add Series** to enter a title, your viewing status, its production status and optional seasons. Add episode counts and, if desired, episode titles. Open a series to mark individual episodes or apply a confirmed change to a season, a whole series, or every recorded episode through a chosen one. **Undo** reverses the latest saved change during the current app session. Your viewing status is editable independently of production status and episode progress. Use **Up to Date** when you have watched all currently available episodes of a programme that may return. From the series editor, record a premiere year, the next season and episode, completed seasons, or **Progress unknown** when the exact watch history is unavailable. Existing episode marks remain available. An explicit whole-series mark or unmark resolves unknown progress for the episodes already recorded. Spoiler protection is on for new installations. It hides titles, descriptions and images for unwatched episodes and hides programme synopses. It preserves the setting chosen in V1.0. In the series editor, blank lines preserve hidden manual episode titles.
+Use **Add Series** to enter a title, your viewing status, its production status and optional seasons. Add episode counts and, if desired, episode titles. For seasons with an episode 0, select **Include episode 0 in this count** and count it as one of the episodes. Episode titles follow the displayed numerical order. Open a series to mark individual episodes or apply a confirmed change to a season, a whole series, or every recorded episode through a chosen one. **Undo** reverses the latest saved change during the current app session. Your viewing status is editable independently of production status and episode progress. Use **Up to Date** when you have watched all currently available episodes of a programme that may return. From the series editor, record a premiere year, the next season and episode, completed seasons, or **Progress unknown** when the exact watch history is unavailable. Existing episode marks remain available. An explicit whole-series mark or unmark resolves unknown progress for the episodes already recorded. Spoiler protection is on for new installations. It hides titles, descriptions and images for unwatched episodes and hides programme synopses. It preserves the setting chosen in V1.0. In the series editor, blank lines preserve hidden manual episode titles.
 
 ## Discover, link and refresh
 
 Use **Discover** to search for a programme and its numbered episodes. An existing TVmaze ID opens the linked library entry. Otherwise, Discover checks unlinked entries for a matching title, ignoring case, accents and punctuation. An explicit premiere year or a suffix such as `(1999)`, `[1999]` or ` - 1999` helps distinguish programmes when TVmaze also supplies a premiere year. When possible matches exist, choose **Merge and Link**, **Add as Separate Series**, or **Cancel**. You can also open a manual entry and select **Link to TVmaze**.
 
-Linking matches existing unlinked episodes by season and episode number. Refresh uses stable TVmaze episode IDs and adds new numbered episodes as unwatched. It keeps your local title, existing episode numbering, manual titles, viewing status, watched flags, explicit next episode, unknown-progress setting and completed-season records. Status and season-level records leave episode marks unchanged, so newly released or newly found episodes can only be marked through an explicit viewing action. It retains existing entries when TVmaze removes or renumbers episodes. If a numbering conflict or local limit prevents adding a new episode, the app reports it. Unnumbered specials are outside the tracker’s season and episode model.
+Linking matches existing unlinked episodes by season and episode number. Refresh uses stable TVmaze episode IDs and adds new numbered episodes as unwatched. It keeps your local title, existing episode numbering, manual titles, viewing status, watched flags, explicit next episode, unknown-progress setting and completed-season records. Status and season-level records leave episode marks unchanged, so newly released or newly found episodes can only be marked through an explicit viewing action. It retains existing entries when TVmaze removes or renumbers episodes. If a numbering conflict or local limit prevents adding a new episode, the app reports it. Season numbers from 1 through 9999 and episode numbers from 0 through 9999 are kept as supplied, including year-based seasons. TVmaze entries without valid numbers are reported when skipped.
 
 **Upcoming** shows future episodes for linked programmes using each programme’s last saved schedule. From Upcoming or the Library, open a programme and choose **Refresh from TVmaze** to check for updates. Times are shown in the device’s local timezone. For each date, episodes with confirmed times appear in airing order, followed by entries labeled **Time TBA**. An undated next episode appears separately.
 
@@ -51,7 +51,7 @@ Only explicit search terms, selected programme IDs and requested artwork URLs ar
 
 Your library stays in the browser profile and is shared by pages on the same origin running this app. Back up before clearing site data, moving to another device or changing the deployment URL. From **Settings**, choose **Download Backup** to save the versioned JSON file. **Restore Backup** validates the entire file and asks for confirmation before replacing the library and settings. You can download your current data from the confirmation dialog. Invalid or unsupported files leave the saved data intact.
 
-V1.1.2 reads schema 1 and 2 libraries and backups. It keeps the existing origin and storage key and writes schema 3 when you save a change. **Download Backup** preserves all supported fields, including TVmaze links and recorded progress. **Download V1.0-compatible Backup** remains available for viewing data that schema 1 can represent. It omits TVmaze links and the separate premiere year. Libraries with Up to Date, unknown progress, an explicit next episode or recorded completed seasons require the standard backup to retain that viewing data. If a browser cannot read existing app storage, Settings offers a raw recovery download.
+V1.1.3 reads schema 1, 2 and 3 libraries and backups. It keeps the existing origin and storage key and writes schema 3. The data structure is unchanged, and the wider number ranges require no migration for existing schema 3 data. Older app releases can reject backups containing seasons numbered above 999 or episode 0. **Download Backup** preserves all supported fields, including TVmaze links and recorded progress. **Download V1.0-compatible Backup** remains available for viewing data that schema 1 can represent. It omits TVmaze links and the separate premiere year. Libraries with Up to Date, unknown progress, an explicit next episode, recorded completed seasons, seasons numbered above 999 or episode 0 require the standard backup. If a browser cannot read existing app storage, Settings offers a raw recovery download.
 
 ## Import an existing collection
 
@@ -88,7 +88,7 @@ The example below is fictional and illustrates the complete collection format. C
 - Viewing status values are `completed`, `watching`, `up_to_date`, `awaiting` and `abandoned`. Use `completed` to record a completed programme even when individual episode data is unavailable.
 - Use `progressUnknown: true` to omit a numeric progress total while retaining any existing watched flags. `nextEpisode` may refer to an episode whose details are still unavailable. List `completedSeasons` as sorted, unique season numbers. These fields never set watched flags by themselves.
 - Production status values are `unknown`, `returning`, `ended` and `cancelled`.
-- Keep season and episode numbers positive, unique within their list and in ascending order. Gaps in numbering are supported. A series can have up to 100 seasons and a season up to 500 episodes.
+- Use integers from 1 to 9999 for season numbers and from 0 to 9999 for episode numbers, including recorded next episodes and completed seasons. Keep numbers unique within each list and in ascending numerical order. Gaps in numbering are supported. A series can have up to 100 seasons and a season up to 500 episodes.
 - Use an empty string for unknown episode titles and empty lists for series or seasons without recorded episodes. Titles are single-line for episodes. IDs can have up to 128 characters, and series and episode titles up to 200 characters.
 - Keep collection and backup files private. The 102-series collection will be mapped once supplied.
 
@@ -98,6 +98,7 @@ Run `node --test tests/library.test.mjs` with Node.js 22 or later to check stora
 
 ## Changelog
 
+- **1.1.3** · Year-based seasons and episode 0 in the editor, viewing controls, TVmaze catalogues, backups and collection imports.
 - **1.1.2** · Up to Date, unknown progress, explicit next episodes, completed-season records, premiere years and schema 3 collection support.
 - **1.1.1** · Discover checks TVmaze IDs first and lets you confirm potential manual or legacy matches while preserving viewing progress.
 - **1.1.0** · Live TVmaze search, linking, episode retrieval, programme refresh, upcoming schedules, offline metadata and stronger spoiler protection.

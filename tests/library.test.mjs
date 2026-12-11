@@ -271,3 +271,71 @@ test('collection import rejects potential legacy duplicates and permits distinct
   assert.throws(() => mergeCollection({ ...library, series: [] }, [original, similar]), /Possible duplicate title/);
   assert.deepEqual(library.series, [original]);
 });
+
+test('catalogue numbering round-trips through schema 1, 2, and 3 imports', () => {
+  const series = structuredClone(manual);
+  series.seasons = [1993, 2008, 2026, 9999].map(number => ({
+    number, episodes: [0, 1, 9999].map(number => ({ number, title: '', watched: number === 0 })),
+  }));
+  for (const schemaVersion of [1, 2, 3]) {
+    const data = { schemaVersion, series: [structuredClone(series)] };
+    if (schemaVersion > 1) {
+      data.series[0].tvmazeId = 8126;
+      data.series[0].seasons[0].episodes[0].tvmazeId = 42;
+    }
+    if (schemaVersion === 3) Object.assign(data.series[0], {
+      nextEpisode: { season: 2026, episode: 0 }, completedSeasons: [1993, 2008], progressUnknown: true,
+    });
+    const input = JSON.parse(JSON.stringify({ ...data, settings: v1.settings }));
+    assert.deepEqual(validateLibrary(input), { ...input, schemaVersion: 3 });
+    assert.deepEqual(validateCollection(data), data.series);
+  }
+  assert.throws(() => legacyBackup({ ...v1, series: [series] }), /V1.0 cannot read these numbers/);
+});
+
+test('validation rejects duplicate zero, negative episodes, invalid seasons and out-of-order years', () => {
+  const check = (seasons, progress = {}) => validateCollection({
+    schemaVersion: 3, series: [{ ...manual, seasons, ...progress }],
+  });
+  const season = (number, ...numbers) => ({
+    number, episodes: numbers.map(number => ({ number, title: '', watched: false })),
+  });
+  assert.throws(() => check([season(30, 0, 0)]), /unique numbers in ascending order/);
+  assert.throws(() => check([season(30, 1, 0)]), /unique numbers in ascending order/);
+  assert.throws(() => check([season(30, -1)]), /integer between 0 and 9999/);
+  assert.throws(() => check([season(30, 10000)]), /integer between 0 and 9999/);
+  for (const number of [-1, 0, 1.5, 10000]) {
+    assert.throws(() => check([season(number, 0)]), /integer between 1 and 9999/);
+    assert.throws(() => check([], { nextEpisode: { season: number, episode: 0 } }), /integer between 1 and 9999/);
+    assert.throws(() => check([], { completedSeasons: [number] }), /integer between 1 and 9999/);
+  }
+  assert.throws(() => check([season(2008), season(1993)]), /unique numbers in ascending order/);
+  assert.throws(() => check([], { nextEpisode: { season: 2026, episode: -1 } }), /integer between 0 and 9999/);
+});
+
+test('TVmaze catalogue merges preserve year and zero identities, sorting and next-up navigation', () => {
+  const existing = { ...manual, nextEpisode: { season: 2008, episode: 0 }, completedSeasons: [1993],
+    seasons: [{ number: 2008, episodes: [{ number: 0, title: 'Local title', watched: false }] }] };
+  const result = seriesFromTvmaze({ show, episodes: [
+    { id: 200, season: 2026, number: 1 },
+    { id: 201, season: 2008, number: 1 },
+    { id: 202, season: 1993, number: 1 },
+    { id: 203, season: 2008, number: 0 },
+    { id: 204, season: 2008, number: 0 },
+  ] }, existing);
+  const { series } = result;
+  assert.equal(result.skipped, 1);
+  assert.deepEqual(series.seasons.map(season => season.number), [1993, 2008, 2026]);
+  assert.deepEqual(series.seasons[1].episodes.map(episode => episode.number), [0, 1]);
+  assert.deepEqual(series.seasons[1].episodes[0], {
+    number: 0, title: 'Local title', tvmazeId: 203, watched: false,
+  });
+  assert.deepEqual(series.completedSeasons, [1993]);
+  assert.deepEqual(nextToWatch(series), { season: 2008, episode: 0 });
+  setWatched(series, { season: 2008, through: 0 }, true);
+  assert.deepEqual(nextToWatch(series), { season: 2008, episode: 1 });
+  assert.equal(series.seasons[0].episodes[0].watched, true);
+  assert.deepEqual(series.seasons[1].episodes.map(episode => episode.watched), [true, false]);
+  const refreshed = seriesFromTvmaze({ show, episodes: [{ id: 203, season: 2008, number: 5 }] }, series);
+  assert.deepEqual(refreshed.series, series);
+});

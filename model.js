@@ -1,6 +1,8 @@
-export const VERSION = '1.1.2';
+export const VERSION = '1.1.3';
 export const SCHEMA_VERSION = 3;
 export const STORAGE_KEY = 'my-tv-tracker';
+export const MAX_SEASON_NUMBER = 9999;
+export const MAX_EPISODE_NUMBER = 9999;
 export const VIEWING = {
   completed: 'Completed',
   watching: 'Watching',
@@ -43,10 +45,21 @@ function list(value, max, path) {
   if (!Array.isArray(value) || value.length > max) invalid(path, `expected a list of up to ${max} items`);
 }
 
-function increasingNumber(value, previous, max, path) {
-  if (!Number.isSafeInteger(value) || value <= previous || value > max) {
-    invalid(path, `expected a unique number between 1 and ${max}, in ascending order`);
-  }
+function inRange(value, min, max) {
+  return Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+export function isSeasonNumber(value) {
+  return inRange(value, 1, MAX_SEASON_NUMBER);
+}
+
+export function isEpisodeNumber(value) {
+  return inRange(value, 0, MAX_EPISODE_NUMBER);
+}
+
+function increasingNumber(value, previous, min, max, path) {
+  if (!inRange(value, min, max)) invalid(path, `expected an integer between ${min} and ${max}`);
+  if (value <= previous) invalid(path, 'expected unique numbers in ascending order');
 }
 
 export function isTvmazeId(value) {
@@ -75,14 +88,14 @@ function validateProgress(series, path) {
     const next = series.nextEpisode;
     const nextPath = `${path} next episode`;
     fields(next, ['season', 'episode'], nextPath);
-    increasingNumber(next.season, 0, 999, `${nextPath} season number`);
-    increasingNumber(next.episode, 0, 9999, `${nextPath} episode number`);
+    increasingNumber(next.season, 0, 1, MAX_SEASON_NUMBER, `${nextPath} season number`);
+    increasingNumber(next.episode, -1, 0, MAX_EPISODE_NUMBER, `${nextPath} episode number`);
   }
   if (Object.hasOwn(series, 'completedSeasons')) {
     list(series.completedSeasons, 100, `${path} completed seasons`);
     let previous = 0;
     for (const number of series.completedSeasons) {
-      increasingNumber(number, previous, 999, `${path} completed season number`);
+      increasingNumber(number, previous, 1, MAX_SEASON_NUMBER, `${path} completed season number`);
       previous = number;
     }
   }
@@ -117,18 +130,18 @@ function validateSeries(items, version) {
     let lastSeason = 0;
     for (const season of series.seasons) {
       fields(season, ['number', 'episodes'], `${path} season`);
-      increasingNumber(season.number, lastSeason, 999, `${path} season number`);
+      increasingNumber(season.number, lastSeason, 1, MAX_SEASON_NUMBER, `${path} season number`);
       lastSeason = season.number;
       const seasonPath = `${path}, season ${season.number}`;
       list(season.episodes, 500, `${seasonPath} episodes`);
-      let lastEpisode = 0;
+      let lastEpisode = -1;
       for (const episode of season.episodes) {
         fields(episode, ['number', 'title', 'watched'], `${seasonPath} episode`, episodeOptional);
         if (Object.hasOwn(episode, 'tvmazeId') && !Object.hasOwn(series, 'tvmazeId')) {
           invalid(seasonPath, 'a TVmaze episode requires a linked programme');
         }
         validateTvmazeId(episode, episodeIds, seasonPath);
-        increasingNumber(episode.number, lastEpisode, 9999, `${seasonPath} episode number`);
+        increasingNumber(episode.number, lastEpisode, 0, MAX_EPISODE_NUMBER, `${seasonPath} episode number`);
         lastEpisode = episode.number;
         strings(episode.title, 200, `${seasonPath} episode title`);
         if (/[\r\n]/.test(episode.title)) invalid(seasonPath, 'episode titles must be a single line');
@@ -185,6 +198,10 @@ export function legacyBackup(library) {
   if (library.series.some(series => series.viewingStatus === 'up_to_date' || series.progressUnknown
     || series.nextEpisode || series.completedSeasons?.length)) {
     throw new Error('Use Download Backup to keep Up to Date and recorded progress. A V1.0 backup cannot represent these fields.');
+  }
+  if (library.series.some(series => series.seasons.some(season =>
+    season.number > 999 || season.episodes.some(episode => episode.number === 0)))) {
+    throw new Error('Use Download Backup to keep seasons numbered above 999 and episode 0. V1.0 cannot read these numbers.');
   }
   return {
     schemaVersion: 1,

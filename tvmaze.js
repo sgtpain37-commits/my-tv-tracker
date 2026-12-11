@@ -1,4 +1,4 @@
-import { isTvmazeId } from './model.js';
+import { isEpisodeNumber, isSeasonNumber, isTvmazeId } from './model.js';
 
 const api = 'https://api.tvmaze.com';
 const hour = 3600_000;
@@ -6,6 +6,7 @@ const scope = new URL('.', import.meta.url).href;
 const groups = { search: { limit: 40, items: new Map() }, programmes: { limit: 350, items: new Map() } };
 const decoder = document.createElement('textarea');
 const inFlight = new Map();
+const catalogueVersion = 2;
 let queue = Promise.resolve();
 let nextRequest = 0;
 
@@ -60,12 +61,11 @@ function normalizeBundle(value, id) {
   const ids = new Set();
   let omitted = 0;
   const episodes = all.flatMap(episode => {
-    if (!isTvmazeId(episode?.id) || !Number.isInteger(episode.season) || episode.season < 1 || episode.season > 999
-      || !Number.isInteger(episode.number) || episode.number < 1 || episode.number > 9999) {
+    if (!isTvmazeId(episode?.id) || !isSeasonNumber(episode.season) || !isEpisodeNumber(episode.number)
+      || ids.has(episode.id)) {
       omitted++;
       return [];
     }
-    if (ids.has(episode.id)) return [];
     ids.add(episode.id);
     return [{
       id: episode.id, season: episode.season, number: episode.number,
@@ -78,8 +78,8 @@ function normalizeBundle(value, id) {
   // The next-episode reference may be present before the regular episode list is updated.
   const nextEpisode = !ids.has(next?.id) && isTvmazeId(next?.id) ? {
     id: next.id,
-    season: Number.isSafeInteger(next.season) && next.season > 0 ? next.season : null,
-    number: Number.isSafeInteger(next.number) && next.number > 0 ? next.number : null,
+    season: isSeasonNumber(next.season) ? next.season : null,
+    number: isEpisodeNumber(next.number) ? next.number : null,
     name: text(next.name, 200), summary: text(next.summary, 4000), image: image(next.image?.medium),
     airdate: date(next.airdate), airstamp: timestamp(next.airstamp),
   } : null;
@@ -180,7 +180,10 @@ async function request(group, key, normalize, refresh) {
     if (cached) return { ...cached, warning: 'Offline. Showing saved TVmaze information.' };
     throw new Error('Offline. No saved TVmaze information is available for this request.');
   }
-  if (!refresh && cached && Date.now() - cached.savedAt < hour) return cached;
+  // Fetch fresh programme data once online: old normalized entries may have
+  // dropped year-based seasons or episode zero. Keep them as offline fallback.
+  const current = group !== 'programmes' || cached?.catalogueVersion === catalogueVersion;
+  if (!refresh && cached && current && Date.now() - cached.savedAt < hour) return cached;
   if (!inFlight.has(key)) {
     const work = queue.then(async () => {
       try {
@@ -189,7 +192,7 @@ async function request(group, key, normalize, refresh) {
         if (cached?.data.hasEpisodes && data.hasEpisodes === false) {
           return { ...cached, warning: 'TVmaze did not return the episode list. Showing the previously saved information.' };
         }
-        const entry = { data, savedAt: Date.now() };
+        const entry = { data, savedAt: Date.now(), ...(group === 'programmes' ? { catalogueVersion } : {}) };
         await persist(group, key, entry);
         return entry;
       } catch (error) {
