@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   SCHEMA_VERSION, validateLibrary, validateCollection, mergeCollection,
-  legacyBackup, seriesFromTvmaze, findTvmazeMatch, episodeCounts,
+  legacyBackup, seriesFromTvmaze, findTvmazeMatch, episodeCounts, nextToWatch, setWatched, VIEWING,
 } from '../model.js';
 
 const manual = {
@@ -147,4 +147,127 @@ test('a confirmed legacy merge preserves watched positions and round-trips throu
   assert.deepEqual(episodeCounts(restoredLegacy.series[0]), episodeCounts(series));
   assert.equal(restoredLegacy.series[0].viewingStatus, 'watching');
   assert.deepEqual(restoredLegacy.settings, merged.settings);
+});
+
+test('schema 3 distinguishes unknown progress from zero and validates new fields', () => {
+  assert.deepEqual(Object.values(VIEWING), ['Completed', 'Watching', 'Up to Date', 'Awaiting Viewing', 'Abandoned']);
+  const unknown = { ...manual, viewingStatus: 'abandoned', progressUnknown: true };
+  assert.deepEqual(episodeCounts(unknown), { total: 2, watched: null, percent: null });
+  assert.equal(nextToWatch(unknown), undefined);
+  const nextEpisode = { season: 4, episode: 6 };
+  const latest = {
+    schemaVersion: 3, settings: { spoilerProtection: false },
+    series: [{ ...unknown, premiereYear: 1999, nextEpisode, completedSeasons: [1, 2] }],
+  };
+  assert.deepEqual(validateLibrary(JSON.parse(JSON.stringify(latest))), latest);
+  assert.deepEqual(nextToWatch(latest.series[0]), nextEpisode);
+  assert.throws(() => legacyBackup(latest), /cannot represent/);
+  for (const changes of [
+    { premiereYear: 1500 }, { progressUnknown: 'true' },
+    { nextEpisode: { season: 0, episode: 4 } }, { nextEpisode: { season: 3 } },
+    { completedSeasons: [2, 1] }, { completedSeasons: [1, 1] }, { completedSeasons: [0] },
+  ]) {
+    assert.throws(() => validateCollection({
+      schemaVersion: 3, series: [{ ...latest.series[0], ...changes }],
+    }));
+  }
+  assert.throws(() => validateCollection({ schemaVersion: 2, series: [{ ...manual, viewingStatus: 'up_to_date' }] }));
+  assert.equal(validateCollection({ schemaVersion: 3, series: [{ ...manual, viewingStatus: 'up_to_date' }] })[0].viewingStatus, 'up_to_date');
+});
+
+test('The West Wing keeps its three episodes and next episode through import, migration, linking and refresh', () => {
+  const programme = { id: 523, name: 'The West Wing', premiered: '1999-09-22', productionStatus: 'ended' };
+  const episodes = [22, 22, 21, 23, 22, 22, 22].flatMap((length, index) =>
+    Array.from({ length }, (_, number) => ({ id: (index + 1) * 100 + number, season: index + 1, number: number + 1 })));
+  const source = {
+    ...manual, title: programme.name, viewingStatus: 'watching', productionStatus: 'ended',
+    seasons: [{ number: 1, episodes: Array.from({ length: 22 }, (_, index) => ({
+      number: index + 1, title: '', watched: index < 3,
+    })) }],
+  };
+  const bundle = { show: programme, episodes };
+  const linked = seriesFromTvmaze(bundle, source).series;
+  const old = { ...linked };
+  delete old.premiereYear; // Schema 2 stores the provider IDs but has no premiere year field.
+  const oldBackup = { schemaVersion: 2, settings: { spoilerProtection: false }, series: [old] };
+  const original = structuredClone(oldBackup);
+
+  const migrated = validateLibrary(oldBackup);
+  assert.equal(migrated.schemaVersion, 3);
+  assert.deepEqual(oldBackup, original);
+  assert.deepEqual(migrated.series, original.series);
+  assert.deepEqual(migrated.settings, original.settings);
+  assert.deepEqual(nextToWatch(migrated.series[0]), { season: 1, episode: 4 });
+
+  const explicit = { season: 1, episode: 4 };
+  const imported = mergeCollection({ ...migrated, series: [] }, validateCollection({
+    schemaVersion: 3, series: [{ ...source, premiereYear: 1999, nextEpisode: explicit }],
+  }));
+  const matched = findTvmazeMatch(imported, programme).candidates[0].series;
+  const next = seriesFromTvmaze(bundle, matched).series;
+  const refreshed = seriesFromTvmaze(bundle, next).series;
+  assert.deepEqual(refreshed, next);
+  assert.equal(refreshed.tvmazeId, 523);
+  assert.equal(refreshed.seasons.length, 7);
+  assert.equal(refreshed.viewingStatus, 'watching');
+  assert.equal(refreshed.productionStatus, 'ended');
+  assert.deepEqual(episodeCounts(refreshed), { total: 154, watched: 3, percent: 2 });
+  assert.deepEqual(nextToWatch(refreshed), explicit);
+  assert.throws(() => mergeCollection({ ...imported, series: [refreshed] }, [
+    { ...refreshed, id: 'repeat' },
+  ]), /duplicate TVmaze ID/);
+});
+
+test('completed records never silently mark episodes on import, link or refresh', () => {
+  const source = {
+    ...manual, viewingStatus: 'completed', completedSeasons: [1],
+    seasons: [{ number: 1, episodes: [{ number: 1, title: '', watched: true }] }],
+  };
+  const show = { id: 1234, name: source.title, productionStatus: 'returning' };
+  const imported = mergeCollection({ ...v1, series: [] }, validateCollection({
+    schemaVersion: 3, series: [source],
+  }));
+  const linked = seriesFromTvmaze({
+    show, episodes: [{ id: 11, season: 1, number: 1 }, { id: 12, season: 1, number: 2 }],
+  }, imported.series[0]).series;
+  const refreshed = seriesFromTvmaze({
+    show, episodes: [{ id: 13, season: 2, number: 1 }],
+  }, linked).series;
+  assert.equal(refreshed.viewingStatus, 'completed');
+  assert.deepEqual(refreshed.completedSeasons, [1]);
+  assert.deepEqual(refreshed.seasons.map(season => season.episodes.map(episode => episode.watched)), [[true, false], [false]]);
+  assert.equal(nextToWatch(refreshed), undefined);
+  setWatched(refreshed, { season: 1 }, false);
+  assert.equal(refreshed.completedSeasons, undefined);
+  assert.equal(refreshed.viewingStatus, 'completed');
+});
+
+test('updating watched flags can advance a recorded next episode and resolve unknown progress explicitly', () => {
+  const series = structuredClone(manual);
+  series.progressUnknown = true;
+  series.seasons[0].episodes[1].watched = false;
+  series.seasons[0].episodes.push({ number: 3, title: '', watched: false });
+  series.nextEpisode = { season: 1, episode: 2 };
+  setWatched(series, { season: 1, episode: 2 }, true);
+  assert.deepEqual(nextToWatch(series), { season: 1, episode: 3 });
+  assert.equal(episodeCounts(series).watched, null);
+  setWatched(series, { all: true }, true);
+  assert.equal(series.nextEpisode, undefined);
+  assert.equal(series.progressUnknown, undefined);
+  assert.equal(episodeCounts(series).watched, 3);
+});
+
+test('collection import rejects potential legacy duplicates and permits distinct years or provider IDs', () => {
+  const original = { ...manual, title: 'Show (2001)', premiereYear: 2001 };
+  const library = { schemaVersion: 3, settings: v1.settings, series: [original] };
+  const similar = { ...manual, id: 'other', title: 'SHOW' };
+  assert.throws(() => mergeCollection(library, [similar]), /Possible duplicate title/);
+  assert.throws(() => mergeCollection(library, [{ ...similar, premiereYear: 2001 }]), /Possible duplicate title/);
+  assert.equal(mergeCollection(library, [{ ...similar, premiereYear: 2011 }]).series.length, 2);
+  assert.equal(findTvmazeMatch(library, { id: 13, name: 'Show', premiered: '2011-02-03' }).candidates.length, 0);
+  assert.equal(findTvmazeMatch(library, { id: 13, name: 'Show', premiered: '2001-02-03' }).candidates[0].series, original);
+  const linked = { ...library, series: [{ ...original, tvmazeId: 12 }] };
+  assert.equal(mergeCollection(linked, [{ ...similar, premiereYear: 2001, tvmazeId: 13 }]).series.length, 2);
+  assert.throws(() => mergeCollection({ ...library, series: [] }, [original, similar]), /Possible duplicate title/);
+  assert.deepEqual(library.series, [original]);
 });

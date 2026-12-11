@@ -1,9 +1,10 @@
-export const VERSION = '1.1.1';
-export const SCHEMA_VERSION = 2;
+export const VERSION = '1.1.2';
+export const SCHEMA_VERSION = 3;
 export const STORAGE_KEY = 'my-tv-tracker';
 export const VIEWING = {
   completed: 'Completed',
   watching: 'Watching',
+  up_to_date: 'Up to Date',
   awaiting: 'Awaiting Viewing',
   abandoned: 'Abandoned',
 };
@@ -59,20 +60,53 @@ function validateTvmazeId(value, seen, path) {
   seen.add(value.tvmazeId);
 }
 
+function isPremiereYear(value) {
+  return Number.isInteger(value) && value >= 1800 && value <= 2199;
+}
+
+function validateProgress(series, path) {
+  if (Object.hasOwn(series, 'premiereYear') && !isPremiereYear(series.premiereYear)) {
+    invalid(path, 'premiereYear must be an integer between 1800 and 2199');
+  }
+  if (Object.hasOwn(series, 'progressUnknown') && typeof series.progressUnknown !== 'boolean') {
+    invalid(path, 'progressUnknown must be true or false');
+  }
+  if (Object.hasOwn(series, 'nextEpisode')) {
+    const next = series.nextEpisode;
+    const nextPath = `${path} next episode`;
+    fields(next, ['season', 'episode'], nextPath);
+    increasingNumber(next.season, 0, 999, `${nextPath} season number`);
+    increasingNumber(next.episode, 0, 9999, `${nextPath} episode number`);
+  }
+  if (Object.hasOwn(series, 'completedSeasons')) {
+    list(series.completedSeasons, 100, `${path} completed seasons`);
+    let previous = 0;
+    for (const number of series.completedSeasons) {
+      increasingNumber(number, previous, 999, `${path} completed season number`);
+      previous = number;
+    }
+  }
+}
+
 function validateSeries(items, version) {
   list(items, 10000, 'Series');
   const ids = new Set();
   const providerIds = new Set();
-  const optional = version === SCHEMA_VERSION ? ['tvmazeId'] : [];
+  const episodeOptional = version >= 2 ? ['tvmazeId'] : [];
+  const seriesOptional = version >= 3
+    ? ['tvmazeId', 'premiereYear', 'progressUnknown', 'nextEpisode', 'completedSeasons']
+    : episodeOptional;
   items.forEach((series, index) => {
     const path = `Series ${index + 1}`;
-    fields(series, ['id', 'title', 'viewingStatus', 'productionStatus', 'seasons'], path, optional);
+    fields(series, ['id', 'title', 'viewingStatus', 'productionStatus', 'seasons'], path, seriesOptional);
+    validateProgress(series, path);
     validateTvmazeId(series, providerIds, path);
     strings(series.id, 128, `${path} ID`, true);
     if (ids.has(series.id)) invalid(path, 'duplicate series ID');
     ids.add(series.id);
     strings(series.title, 200, `${path} title`, true);
-    if (typeof series.viewingStatus !== 'string' || !Object.hasOwn(VIEWING, series.viewingStatus)) {
+    if (typeof series.viewingStatus !== 'string' || !Object.hasOwn(VIEWING, series.viewingStatus)
+      || (version < 3 && series.viewingStatus === 'up_to_date')) {
       invalid(path, 'unknown viewing status');
     }
     if (typeof series.productionStatus !== 'string' || !Object.hasOwn(PRODUCTION, series.productionStatus)) {
@@ -89,7 +123,7 @@ function validateSeries(items, version) {
       list(season.episodes, 500, `${seasonPath} episodes`);
       let lastEpisode = 0;
       for (const episode of season.episodes) {
-        fields(episode, ['number', 'title', 'watched'], `${seasonPath} episode`, optional);
+        fields(episode, ['number', 'title', 'watched'], `${seasonPath} episode`, episodeOptional);
         if (Object.hasOwn(episode, 'tvmazeId') && !Object.hasOwn(series, 'tvmazeId')) {
           invalid(seasonPath, 'a TVmaze episode requires a linked programme');
         }
@@ -106,7 +140,7 @@ function validateSeries(items, version) {
 }
 
 function checkVersion(value) {
-  if (value?.schemaVersion !== 1 && value?.schemaVersion !== SCHEMA_VERSION) {
+  if (![1, 2, SCHEMA_VERSION].includes(value?.schemaVersion)) {
     invalid('Schema', 'unsupported or missing schema version');
   }
 }
@@ -117,7 +151,7 @@ export function validateLibrary(value) {
   fields(value.settings, ['spoilerProtection'], 'Settings');
   if (typeof value.settings.spoilerProtection !== 'boolean') invalid('Settings', 'spoilerProtection must be true or false');
   validateSeries(value.series, value.schemaVersion);
-  return value.schemaVersion === 1 ? { ...value, schemaVersion: SCHEMA_VERSION } : value;
+  return value.schemaVersion === SCHEMA_VERSION ? value : { ...value, schemaVersion: SCHEMA_VERSION };
 }
 
 export function validateCollection(value) {
@@ -130,16 +164,37 @@ export function mergeCollection(library, collection) {
   const existing = new Set(library.series.map(series => series.id));
   const collision = collection.find(series => existing.has(series.id));
   if (collision) throw new Error(`Series ID "${collision.id}" already exists. The collection was not imported.`);
-  return validateLibrary({ ...library, series: [...library.series, ...collection] });
+  const next = validateLibrary({ ...validateLibrary(library), series: [...library.series, ...collection] });
+  const titles = new Map();
+  for (const [index, series] of next.series.entries()) {
+    const { name, year } = seriesIdentity(series);
+    if (!name) continue;
+    const entries = titles.get(name) || [];
+    if (index >= library.series.length && entries.some(entry => (
+      (!entry.tvmazeId || !series.tvmazeId) && yearsMatch(year, entry.year)
+    ))) {
+      throw new Error(`Possible duplicate title "${series.title}". Check the premiere years or TVmaze IDs before importing.`);
+    }
+    entries.push({ year, tvmazeId: series.tvmazeId });
+    titles.set(name, entries);
+  }
+  return next;
 }
 
 export function legacyBackup(library) {
+  if (library.series.some(series => series.viewingStatus === 'up_to_date' || series.progressUnknown
+    || series.nextEpisode || series.completedSeasons?.length)) {
+    throw new Error('Use Download Backup to keep Up to Date and recorded progress. A V1.0 backup cannot represent these fields.');
+  }
   return {
     schemaVersion: 1,
     settings: library.settings,
-    series: library.series.map(({ tvmazeId, seasons, ...series }) => ({
-      ...series,
-      seasons: seasons.map(season => ({
+    series: library.series.map(series => ({
+      id: series.id,
+      title: series.title,
+      viewingStatus: series.viewingStatus,
+      productionStatus: series.productionStatus,
+      seasons: series.seasons.map(season => ({
         number: season.number,
         episodes: season.episodes.map(({ number, title, watched }) => ({ number, title, watched })),
       })),
@@ -153,10 +208,19 @@ function titleKey(title) {
   // and "Space 1999" keep their numbers.
   const suffix = /(?:\((\d{4})\)|\[(\d{4})\]|\s[-–—]\s*(\d{4}))$/.exec(value);
   const suffixYear = suffix?.[1] || suffix?.[2] || suffix?.[3];
-  const year = suffixYear >= 1800 && suffixYear <= 2199 ? suffixYear : '';
+  const year = isPremiereYear(Number(suffixYear)) ? suffixYear : '';
   const name = (year ? value.slice(0, suffix.index) : value)
     .normalize('NFKD').toLowerCase().replace(/\p{M}|['’]/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   return { name, year };
+}
+
+function seriesIdentity(series) {
+  const { name, year } = titleKey(series.title);
+  return { name, year: series.premiereYear ? String(series.premiereYear) : year };
+}
+
+function yearsMatch(first, second) {
+  return !first || !second || first === second;
 }
 
 export function findTvmazeMatch(library, show) {
@@ -170,8 +234,8 @@ export function findTvmazeMatch(library, show) {
     for (const series of library.series) {
       // A different provider ID already identifies this as a separate show.
       if (series.tvmazeId) continue;
-      const local = titleKey(series.title);
-      if (local.name !== title.name || (year && local.year && year !== local.year)) continue;
+      const local = seriesIdentity(series);
+      if (local.name !== title.name || !yearsMatch(year, local.year)) continue;
       candidates.push({ series, year: local.year });
     }
   }
@@ -186,6 +250,8 @@ export function seriesFromTvmaze(bundle, existing) {
     productionStatus: 'unknown', seasons: [],
   };
   series.tvmazeId = show.id;
+  const year = Number(show.premiered?.slice(0, 4));
+  if (!seriesIdentity(series).year && isPremiereYear(year)) series.premiereYear = year;
   if (show.productionStatus) series.productionStatus = show.productionStatus;
 
   // Existing keys stay put when TVmaze renumbers or removes an episode. IDs
@@ -235,10 +301,32 @@ export function episodeCounts(series) {
     total += season.episodes.length;
     for (const episode of season.episodes) watched += Number(episode.watched);
   }
-  return { total, watched, percent: total ? Math.round(watched / total * 100) : 0 };
+  return series.progressUnknown
+    ? { total, watched: null, percent: null }
+    : { total, watched, percent: total ? Math.round(watched / total * 100) : 0 };
+}
+
+function firstUnwatched(series, after) {
+  for (const season of series.seasons) {
+    if (after && season.number < after.season) continue;
+    const episode = season.episodes.find(item => !item.watched
+      && (!after || season.number > after.season || item.number > after.episode));
+    if (episode) return { season: season.number, episode: episode.number };
+  }
+  return undefined;
+}
+
+export function nextToWatch(series) {
+  if (series.nextEpisode) return series.nextEpisode;
+  // A season-level report may describe episodes whose individual flags have
+  // not been confirmed. Only derive a next episode from ordinary episode data.
+  if (series.progressUnknown || series.completedSeasons?.length || series.viewingStatus === 'completed') return undefined;
+  return firstUnwatched(series);
 }
 
 export function setWatched(series, scope, watched) {
+  const next = series.nextEpisode;
+  let markedNext = false;
   for (const season of series.seasons) {
     for (const episode of season.episodes) {
       const selected = scope.all
@@ -248,7 +336,21 @@ export function setWatched(series, scope, watched) {
           || (scope.through !== undefined && episode.number <= scope.through)
           || (scope.episode === undefined && scope.through === undefined)
         ));
-      if (selected) episode.watched = watched;
+      if (selected) {
+        episode.watched = watched;
+        if (watched && next?.season === season.number && next.episode === episode.number) markedNext = true;
+      }
     }
+  }
+  if (scope.all && series.seasons.some(season => season.episodes.length)) delete series.progressUnknown;
+  if (markedNext) {
+    const following = firstUnwatched(series, next);
+    if (following) series.nextEpisode = following;
+    else delete series.nextEpisode;
+  }
+  if (!watched && series.completedSeasons) {
+    const kept = scope.all ? [] : series.completedSeasons.filter(number => number !== scope.season);
+    if (kept.length) series.completedSeasons = kept;
+    else delete series.completedSeasons;
   }
 }
