@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 3,
+  "settings": { "spoilerProtection": true },
+  "series": [
+    {
+      "id": "demo-under-the-dome",
+      "title": "Under the Dome (test)",
+      "viewingStatus": "watching",
+      "productionStatus": "ended",
+      "tvmazeId": 1,
+      "nextEpisode": { "season": 1, "episode": 2 },
+      "seasons": [
+        {
+          "number": 1,
+          "episodes": [
+            { "number": 1, "title": "My test title", "watched": true, "tvmazeId": 1 },
+            { "number": 2, "title": "", "watched": false, "tvmazeId": 2 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "demo-person-of-interest",
+      "title": "Person of Interest (test)",
+      "viewingStatus": "completed",
+      "productionStatus": "ended",
+      "tvmazeId": 2,
+      "seasons": [
+        {
+          "number": 1,
+          "episodes": [
+            { "number": 1, "title": "", "watched": true, "tvmazeId": 28 },
+            { "number": 2, "title": "", "watched": true, "tvmazeId": 29 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "demo-manual",
+      "title": "Unlinked manual test series",
+      "viewingStatus": "awaiting",
+      "productionStatus": "unknown",
+      "seasons": []
+    }
+  ]
+}

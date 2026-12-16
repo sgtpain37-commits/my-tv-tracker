@@ -104,6 +104,8 @@ The example below is fictional and illustrates the complete collection format. C
 
 Run `node --test` with Node.js 22 or later to check storage migration, episode identity, duplicate IDs and TVmaze cache retention. With the local server running, Python Playwright and Chromium can run `python tests/bulk_refresh_browser.py` against synthetic TVmaze responses. Set `TV_TRACKER_TEST_URL` for a different server URL or `TV_TRACKER_TEST_CHROMIUM` to use an installed Chromium binary. To test the browser workflow manually, use **Discover**, **Library**, **Upcoming** and **Settings**. Load a linked programme online before using the browser's offline mode to test cached details.
 
+For a manual bulk refresh, open the local app in a fresh browser profile and restore `tests/manual-refresh-library.json` from **Settings → Restore Backup**. This schema 3 fixture has two linked programmes with synthetic viewing progress and one unlinked programme. A fresh install shows two linked programmes needing details. Refresh with internet access, then check that **Under the Dome (test)** remains Watching with one watched episode and S1E2 next, **Person of Interest (test)** remains Completed with two watched episodes, and new episodes start unwatched. The unlinked entry stays untouched.
+
 ## Changelog
 
 - **1.1.4** · Settings adds bulk TVmaze refresh for missing details or the entire linked library, with progress, cancellation and retries.
