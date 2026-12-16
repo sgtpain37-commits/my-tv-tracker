@@ -1,6 +1,6 @@
 // Change the cache version when releasing any change to a precached file.
 const prefix = `my-tv-tracker:${self.registration.scope}:`;
-const cacheName = `${prefix}1.1.3`;
+const cacheName = `${prefix}1.1.4`;
 const shell = [
   './index.html', './styles.css', './app.js', './model.js', './tvmaze.js', './manifest.webmanifest',
   './assets/hero.webp', './assets/icon-192.png', './assets/icon-512.png', './assets/icon-maskable-512.png',
@@ -29,7 +29,7 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
-  if (event.request.destination === 'image' && event.request.mode === 'cors'
+  if (['image', ''].includes(event.request.destination) && event.request.mode === 'cors'
       && url.origin === artworkOrigin && url.pathname.startsWith('/uploads/images/')) {
     event.respondWith(serveArtwork(event.request));
     return;

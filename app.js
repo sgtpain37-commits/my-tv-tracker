@@ -3,7 +3,9 @@ import {
   validateCollection, mergeCollection, episodeCounts, setWatched, legacyBackup, seriesFromTvmaze, findTvmazeMatch, nextToWatch,
   MAX_SEASON_NUMBER, MAX_EPISODE_NUMBER, isSeasonNumber,
 } from './model.js';
-import { TVMAZE, TVMAZE_LICENSE, searchTvmaze, loadProgramme, readProgramme } from './tvmaze.js';
+import {
+  TVMAZE, TVMAZE_LICENSE, searchTvmaze, loadProgramme, readProgramme, needsProgrammeDetails, cacheProgrammePoster,
+} from './tvmaze.js';
 
 const paths = {
   tv: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="m8 3 4 3 4-3M9 22h6"/>',
@@ -51,6 +53,9 @@ let undo = null;
 let opener = null;
 let currentPage = '';
 let discoverSearch = null;
+let maintenance = null;
+let missingDetails = null;
+let detailsCheck = 0;
 
 function loadStorage() {
   library = freshLibrary();
@@ -72,7 +77,7 @@ function loadStorage() {
   }
 }
 
-function commit(next, message, { undoable = true, recover = false, noChangeMessage = 'No changes to save.' } = {}) {
+function commit(next, message, { undoable = true, recover = false, noChangeMessage = 'No changes to save.', quiet = false } = {}) {
   try {
     if (unavailable || (storageError && !recover)) {
       throw new Error(unavailable ? storageError : 'Open Settings to recover your saved library first.');
@@ -82,7 +87,7 @@ function commit(next, message, { undoable = true, recover = false, noChangeMessa
     }
     const raw = JSON.stringify(validateLibrary(next));
     if (!storageError && raw === JSON.stringify(library)) {
-      tell(noChangeMessage);
+      if (!quiet) tell(noChangeMessage);
       return true;
     }
     localStorage.setItem(STORAGE_KEY, raw);
@@ -91,7 +96,8 @@ function commit(next, message, { undoable = true, recover = false, noChangeMessa
     library = next;
     storedRaw = raw;
     storageError = '';
-    tell(message);
+    if (!quiet) tell(message);
+    else undoButton.hidden = !undo;
     return true;
   } catch (error) {
     tell(error.name === 'QuotaExceededError'
@@ -338,7 +344,7 @@ function syncMessage(entry, skipped) {
   return parts.join(' ');
 }
 
-function saveProgramme(entry, localId) {
+function applyProgramme(entry, localId, { quiet = false } = {}) {
   const { show } = entry.data;
   const prior = localId === undefined ? undefined : findSeries(localId);
   const duplicate = library.series.find(series => series.tvmazeId === show.id && series.id !== localId);
@@ -346,17 +352,23 @@ function saveProgramme(entry, localId) {
     tell(duplicate ? 'This TVmaze programme is already in your library.' : 'This series changed. Open it again before linking.');
     return false;
   }
-  const { series, skipped } = seriesFromTvmaze(entry.data, prior);
+  const { series, skipped } = seriesFromTvmaze(entry.data, prior, { preserveProductionStatus: Boolean(prior?.tvmazeId) });
   // Manual IDs are user-provided, so avoid a collision with an unlinked import.
   if (!prior && findSeries(series.id)) series.id = crypto.randomUUID();
   const next = { ...library, series: prior
     ? library.series.map(item => item.id === prior.id ? series : item) : [...library.series, series] };
   const message = prior?.tvmazeId ? 'TVmaze information refreshed. Viewing progress kept.'
     : prior ? 'Series linked to TVmaze. Viewing progress kept.' : 'TVmaze programme added.';
-  if (!commit(next, message, { noChangeMessage: prior?.tvmazeId ? message : undefined })) return false;
+  if (!commit(next, message, { noChangeMessage: prior?.tvmazeId ? message : undefined, quiet })) return false;
   const syncNote = [prior?.tvmazeId ? message : '', syncMessage(entry, skipped)].filter(Boolean).join(' ');
+  return { id: series.id, syncNote, skipped };
+}
+
+function saveProgramme(entry, localId) {
+  const applied = applyProgramme(entry, localId);
+  if (!applied) return false;
   render();
-  openDetail(series.id, { syncNote });
+  openDetail(applied.id, { syncNote: applied.syncNote });
   return true;
 }
 
@@ -471,6 +483,7 @@ async function drawUpcoming() {
     const known = new Map(series.seasons.flatMap(season => season.episodes
       .filter(episode => episode.tvmazeId).map(episode => [episode.tvmazeId, episode])));
     for (const episode of nextEpisode ? [...episodes, nextEpisode] : episodes) {
+      if (episode.cachedOnly) continue;
       const { airstamp, airdate } = episode;
       const day = airstamp === null ? airdate : calendarDay(new Date(airstamp));
       const row = { series, episode, day, visible: episodeMayShow(known.get(episode.id)) };
@@ -554,6 +567,137 @@ async function refreshProgramme(detail, series) {
   }
 }
 
+async function checkMissingDetails() {
+  const panel = main.querySelector('[data-maintenance]');
+  if (!panel) return;
+  const linked = library.series.filter(series => series.tvmazeId);
+  const check = ++detailsCheck;
+  missingDetails = null;
+  paintMaintenance();
+  const results = await Promise.all(linked.map(async series => ({
+    id: series.id, missing: needsProgrammeDetails(await readProgramme(series.tvmazeId), series),
+  })));
+  if (!panel.isConnected || check !== detailsCheck) return;
+  missingDetails = results.filter(result => result.missing).length;
+  paintMaintenance();
+}
+
+function paintMaintenance() {
+  const panel = main.querySelector('[data-maintenance]');
+  if (!panel) return;
+  const run = maintenance;
+  const running = Boolean(run?.running);
+  const linked = library.series.filter(series => series.tvmazeId).length;
+  const count = panel.querySelector('[data-maintenance-count]');
+  count.textContent = storageError ? 'Recover your library first.' : missingDetails === null ? 'Checking saved details…'
+    : `${missingDetails} of ${linked} linked programmes require refresh.`;
+  const ready = navigator.onLine && !storageError && !running;
+  panel.querySelector('[data-maintenance-online]').hidden = navigator.onLine;
+  panel.querySelector('[data-maintenance-action="missing"]').disabled = !ready || !missingDetails;
+  panel.querySelector('[data-maintenance-action="all"]').disabled = !ready || !linked;
+  panel.querySelector('[data-maintenance-action="retry"]').disabled = !ready || !run?.failed.length;
+  panel.querySelector('[data-maintenance-action="retry"]').hidden = !run?.failed.length;
+  panel.querySelector('[data-maintenance-action="cancel"]').hidden = !running;
+  panel.querySelector('[data-maintenance-action="cancel"]').disabled = Boolean(run?.controller.signal.aborted);
+  const summary = panel.querySelector('[data-maintenance-summary]');
+  summary.hidden = !run;
+  if (!run) return;
+  const progress = panel.querySelector('progress');
+  progress.max = run.total || 1;
+  progress.value = run.completed;
+  panel.querySelector('[data-maintenance-progress]').textContent = `${run.completed} / ${run.total} completed`;
+  panel.querySelector('[data-maintenance-status]').textContent = run.current ? `Refreshing ${run.current}…` : run.message;
+  panel.querySelector('[data-maintenance-results]').textContent =
+    `${run.success} successful · ${run.skipped} skipped · ${run.failed.length} failed`;
+  const failures = panel.querySelector('[data-maintenance-errors]');
+  failures.hidden = !run.failed.length;
+  failures.querySelector('ul').innerHTML = run.failed.map(({ title, reason }) =>
+    `<li><strong>${escape(title)}</strong> · ${escape(reason)}</li>`).join('');
+  const notes = panel.querySelector('[data-maintenance-notes]');
+  notes.hidden = !run.notes.length;
+  notes.querySelector('ul').innerHTML = run.notes.map(({ title, message }) =>
+    `<li><strong>${escape(title)}</strong> · ${escape(message)}</li>`).join('');
+}
+
+function cancelMaintenance() {
+  if (!maintenance?.running) return;
+  maintenance.controller.abort();
+  maintenance.current = '';
+  maintenance.message = 'Cancelling refresh…';
+  paintMaintenance();
+}
+
+async function refreshLibrary(mode) {
+  if (maintenance?.running || storageError || !navigator.onLine) return;
+  const last = maintenance;
+  const targets = mode === 'retry' ? last?.failed ?? [] : library.series;
+  const linked = targets.filter(series => series.tvmazeId);
+  const run = {
+    controller: new AbortController(), running: true, total: linked.length,
+    completed: 0, success: 0, skipped: 0, failed: [], notes: [], current: '', message: 'Preparing refresh…',
+  };
+  const { signal } = run.controller;
+  maintenance = run;
+  paintMaintenance();
+
+  async function refreshLinked() {
+    for (const target of linked) {
+      if (signal.aborted) break;
+      const prior = findSeries(target.id);
+      try {
+        if (prior?.tvmazeId !== target.tvmazeId
+          || (mode === 'missing' && !needsProgrammeDetails(await readProgramme(target.tvmazeId), prior))) {
+          run.skipped++;
+        } else {
+          signal.throwIfAborted();
+          run.current = prior.title;
+          paintMaintenance();
+          const entry = await loadProgramme(target.tvmazeId, { refresh: true, signal });
+          signal.throwIfAborted();
+          if (entry.warning) throw new Error(entry.warning);
+          if (!entry.data.episodes.length && prior.seasons.some(season => season.episodes.length)) {
+            throw new Error('TVmaze returned an empty catalogue. Existing episodes were kept.');
+          }
+          if (findSeries(target.id)?.tvmazeId !== target.tvmazeId) {
+            run.skipped++;
+          } else {
+            const applied = applyProgramme(entry, target.id, { quiet: true });
+            if (!applied) throw new Error(document.querySelector('#notice-text').textContent);
+            const message = syncMessage(entry, applied.skipped);
+            if (message) run.notes.push({ title: prior.title, message });
+            run.success++;
+            await cacheProgrammePoster(entry.data.show.poster, signal);
+          }
+        }
+      } catch (error) {
+        if (signal.aborted) break;
+        run.failed.push({ id: target.id, tvmazeId: target.tvmazeId, title: prior?.title ?? target.title, reason: error.message });
+      }
+      run.completed++;
+      run.current = '';
+      if (!signal.aborted) paintMaintenance();
+    }
+  }
+
+  try {
+    if (navigator.locks) {
+      await navigator.locks.request(`${STORAGE_KEY}-bulk-tvmaze-refresh`, { ifAvailable: true }, async lock => {
+        if (lock) await refreshLinked();
+        else run.message = 'A library refresh is already running in another tab.';
+      });
+    } else await refreshLinked();
+    if (run.message === 'Preparing refresh…') run.message = 'Library refresh complete.';
+    if (signal.aborted) run.message = `Refresh cancelled. ${run.total - run.completed} programmes left to check.`;
+  } catch (error) {
+    run.message = error.message;
+  } finally {
+    run.running = false;
+    run.current = '';
+    if (currentPage === 'settings') checkMissingDetails();
+    else if (!dialog.open) render();
+  }
+}
+
 function settingsView() {
   return `<div class="page-heading"><h1>Settings</h1><p>Manage spoilers and make a copy of your library.</p></div>
     <section class="panel setting"><span class="setting-icon">${icon('shield')}</span><div class="setting-copy">
@@ -572,6 +716,25 @@ function settingsView() {
       <h2>Import collection</h2><p>Add a schema 1, 2 or 3 collection JSON file to your library. Existing series and settings are kept.</p></div>
       <button type="button" class="button secondary" data-file="import" ${storageError ? 'disabled' : ''}>Import Collection</button>
     </section>
+    <section class="panel setting stack-mobile" data-maintenance>
+      <span class="setting-icon">${icon('tv')}</span><div class="setting-copy">
+        <h2>TVmaze Library Maintenance</h2>
+        <p data-maintenance-count>Checking saved details…</p>
+        <p data-maintenance-online hidden>Connect to the internet to refresh linked programmes.</p>
+      </div>
+      <div class="actions">
+        <button type="button" class="button primary" data-maintenance-action="missing" disabled>Refresh Missing Details</button>
+        <button type="button" class="button secondary" data-maintenance-action="all" disabled>Refresh Entire Library</button>
+        <button type="button" class="button secondary" data-maintenance-action="retry" hidden>Retry Failed Refreshes</button>
+        <button type="button" class="button secondary" data-maintenance-action="cancel" hidden>Cancel</button>
+      </div>
+      <div class="maintenance-summary" data-maintenance-summary hidden>
+        <progress max="1" value="0" aria-label="TVmaze refresh progress"></progress>
+        <div role="status"><p data-maintenance-progress></p><p data-maintenance-status></p><p data-maintenance-results></p></div>
+        <details data-maintenance-errors hidden><summary>Failed programmes and reasons</summary><ul></ul></details>
+        <details data-maintenance-notes hidden><summary>Catalogue entries skipped during refresh</summary><ul></ul></details>
+      </div>
+    </section>
     <a class="quiet-link settings-about" href="#about">About My TV Tracker ${icon('arrow')}</a>
     <input type="file" id="json-file" accept=".json,application/json" hidden>`;
 }
@@ -581,7 +744,9 @@ function aboutView() {
     <section class="panel about-panel"><h2>Version ${VERSION}</h2>
       <p>My TV Tracker is a personal TV watchlist. Your library, episode progress and preferences are stored in this browser. You can download a JSON backup from Settings.</p>
     </section>
-    <section class="panel about-panel"><h2>Changelog</h2><h3>${VERSION} · Catalogue compatibility</h3>
+    <section class="panel about-panel"><h2>Changelog</h2><h3>${VERSION} · Bulk TVmaze refresh</h3>
+      <p>Refresh missing TVmaze details or all linked programmes from Settings, with progress, cancellation and retries.</p>
+      <h3>1.1.3 · Catalogue compatibility</h3>
       <p>Year-based season numbers and episode 0 are supported in the library, TVmaze catalogues and backups.</p>
       <h3>1.1.2 · Collection import preparation</h3>
       <p>Up to Date, unknown progress, explicit next episodes, recorded completed seasons and premiere years.</p>
@@ -622,6 +787,7 @@ function render({ focus = false } = {}) {
   if (currentPage === 'library') drawResults();
   if (currentPage === 'discover') bindTvSearch(main);
   if (currentPage === 'upcoming') drawUpcoming();
+  if (currentPage === 'settings') checkMissingDetails();
   if (focus) main.focus({ preventScroll: true });
 }
 
@@ -1029,6 +1195,7 @@ async function readJson(file, mode) {
     const action = () => {
       if (!commit(next, restoring ? 'Backup restored.' : `Imported ${incoming} series.`,
         { recover: restoring, undoable: !storageError })) return false;
+      if (restoring) cancelMaintenance();
       closeDialog();
       render();
       return true;
@@ -1102,6 +1269,11 @@ document.addEventListener('click', event => {
     input.click();
   }
   if (control.matches('[data-export]')) exportBackup(control.dataset.export === 'legacy');
+  if (control.matches('[data-maintenance-action]')) {
+    const mode = control.dataset.maintenanceAction;
+    if (mode === 'cancel') cancelMaintenance();
+    else refreshLibrary(mode);
+  }
   if (control.matches('[data-maze-add]')) chooseProgramme(control);
   if (control.matches('[data-close]')) closeDialog();
 });
@@ -1116,6 +1288,7 @@ document.addEventListener('error', event => {
 for (const event of ['online', 'offline']) {
   window.addEventListener(event, () => {
     if (currentPage === 'upcoming') drawUpcoming();
+    if (currentPage === 'settings') paintMaintenance();
     const state = main.querySelector('[data-tv-status]');
     if (state && !navigator.onLine) state.textContent = 'Offline. Previously saved searches are available.';
   });
@@ -1130,6 +1303,7 @@ window.addEventListener('hashchange', () => {
 window.addEventListener('storage', event => {
   if (event.storageArea !== localStorage || (event.key !== STORAGE_KEY && event.key !== null)) return;
   if (dialog.open) return;
+  cancelMaintenance();
   undo = null;
   loadStorage();
   render();

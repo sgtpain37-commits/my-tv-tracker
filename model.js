@@ -1,4 +1,4 @@
-export const VERSION = '1.1.3';
+export const VERSION = '1.1.4';
 export const SCHEMA_VERSION = 3;
 export const STORAGE_KEY = 'my-tv-tracker';
 export const MAX_SEASON_NUMBER = 9999;
@@ -260,7 +260,7 @@ export function findTvmazeMatch(library, show) {
   return { candidates };
 }
 
-export function seriesFromTvmaze(bundle, existing) {
+export function seriesFromTvmaze(bundle, existing, { preserveProductionStatus = false } = {}) {
   const { show, episodes } = bundle;
   const series = existing ? structuredClone(existing) : {
     id: `tvmaze-${show.id}`, title: show.name, viewingStatus: 'awaiting',
@@ -269,7 +269,7 @@ export function seriesFromTvmaze(bundle, existing) {
   series.tvmazeId = show.id;
   const year = Number(show.premiered?.slice(0, 4));
   if (!seriesIdentity(series).year && isPremiereYear(year)) series.premiereYear = year;
-  if (show.productionStatus) series.productionStatus = show.productionStatus;
+  if (show.productionStatus && !preserveProductionStatus) series.productionStatus = show.productionStatus;
 
   // Existing keys stay put when TVmaze renumbers or removes an episode. IDs
   // preserve identity, while local positions still govern viewing controls.
@@ -280,6 +280,7 @@ export function seriesFromTvmaze(bundle, existing) {
   const linked = new Set(series.seasons.flatMap(season => season.episodes.map(episode => episode.tvmazeId)));
   let skipped = 0;
   for (const episode of episodes) {
+    if (episode.cachedOnly) continue;
     if (linked.has(episode.id)) continue;
     let season = seasons.get(episode.season);
     const prior = positions.get(episode.season)?.get(episode.number);
