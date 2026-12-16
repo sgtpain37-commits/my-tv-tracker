@@ -104,18 +104,18 @@ function remember(group, key, entry) {
   if (items.size > limit) items.delete(items.keys().next().value);
 }
 
-async function readCache(group, key) {
+async function readCache(group, key, { fromDisk = false } = {}) {
   const memory = groups[group].items.get(key);
-  if (memory) return memory;
+  if (memory && !fromDisk) return memory;
   try {
-    if (!('caches' in window)) return null;
+    if (!('caches' in window)) return memory ?? null;
     const response = await (await caches.open(cacheName(group))).match(key);
-    if (!response) return null;
+    if (!response) return memory ?? null;
     const entry = await response.json();
     remember(group, key, entry);
     return entry;
   } catch {
-    return null;
+    return memory ?? null;
   }
 }
 
@@ -133,24 +133,38 @@ async function persist(group, key, entry) {
   }
 }
 
-function delay(milliseconds) {
-  return new Promise(resolve => setTimeout(resolve, milliseconds));
+function delay(milliseconds, signal) {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const cancel = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', cancel);
+      resolve();
+    }, milliseconds);
+    signal?.addEventListener('abort', cancel, { once: true });
+  });
 }
 
-async function fetchJson(url) {
+async function fetchJson(url, signal) {
   for (let attempt = 0; attempt < 2; attempt++) {
+    signal?.throwIfAborted();
     const cooldown = nextRequest - Date.now();
     if (cooldown > 10_000) throw new Error('TVmaze is rate limiting requests. Please wait and try again.');
-    if (cooldown > 0) await delay(cooldown);
+    if (cooldown > 0) await delay(cooldown, signal);
     if (!navigator.onLine) throw new Error('Offline. Connect to TVmaze to retrieve new information.');
     nextRequest = Date.now() + 550;
     let response;
     try {
+      const timeout = AbortSignal.timeout(12_000);
       response = await fetch(url, {
         credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error',
-        signal: AbortSignal.timeout(12_000),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
     } catch {
+      signal?.throwIfAborted();
       throw new Error(navigator.onLine ? 'TVmaze could not be reached. Try again shortly.' : 'Offline. Connect to TVmaze to try again.');
     }
     if (response.status === 429) {
@@ -169,13 +183,49 @@ async function fetchJson(url) {
     try {
       return await response.json();
     } catch {
+      signal?.throwIfAborted();
       throw new Error('TVmaze returned an unreadable response.');
     }
   }
 }
 
-async function request(group, key, normalize, refresh) {
+// Prefer current non-empty details, while retaining cached display metadata
+// for missing fields and older episodes. Schedule membership comes from the
+// current response, so formerly listed episodes cannot create stale reminders.
+function keepDetails(previous, latest) {
+  if (!previous) return latest;
+  return Object.fromEntries(Object.entries(latest).map(([key, value]) => [
+    key, value === '' || value === null || (Array.isArray(value) && !value.length) ? previous[key] ?? value : value,
+  ]));
+}
+
+export function mergeProgrammeDetails(previous, latest, { refresh = false } = {}) {
+  if ((!latest.hasEpisodes && (refresh || previous?.hasEpisodes))
+    || (!latest.episodes.length && (latest.omitted || previous?.episodes.length))) {
+    throw new Error('TVmaze did not return the episode list.');
+  }
+  if (!latest.episodes.length && !['poster', 'artwork', 'summary', 'premiered', 'network', 'type', 'productionStatus']
+    .some(key => latest.show[key]) && !latest.nextEpisode) {
+    throw new Error('TVmaze returned incomplete programme information.');
+  }
+  if (!previous) return latest;
+  const prior = new Map(previous.episodes.map(episode => [episode.id, episode]));
+  if (previous.nextEpisode) prior.set(previous.nextEpisode.id, previous.nextEpisode);
+  const episodes = latest.episodes.map(episode => {
+    const enriched = keepDetails(prior.get(episode.id), episode);
+    prior.delete(episode.id);
+    return enriched;
+  });
+  const nextEpisode = latest.nextEpisode ? keepDetails(prior.get(latest.nextEpisode.id), latest.nextEpisode) : null;
+  for (const episode of previous.episodes) {
+    if (prior.has(episode.id) && episode.id !== nextEpisode?.id) episodes.push({ ...episode, cachedOnly: true });
+  }
+  return { ...latest, show: keepDetails(previous.show, latest.show), episodes, nextEpisode };
+}
+
+async function request(group, key, normalize, refresh, signal) {
   const cached = await readCache(group, key);
+  signal?.throwIfAborted();
   if (!navigator.onLine) {
     if (cached) return { ...cached, warning: 'Offline. Showing saved TVmaze information.' };
     throw new Error('Offline. No saved TVmaze information is available for this request.');
@@ -184,27 +234,29 @@ async function request(group, key, normalize, refresh) {
   // dropped year-based seasons or episode zero. Keep them as offline fallback.
   const current = group !== 'programmes' || cached?.catalogueVersion === catalogueVersion;
   if (!refresh && cached && current && Date.now() - cached.savedAt < hour) return cached;
-  if (!inFlight.has(key)) {
-    const work = queue.then(async () => {
-      try {
-        const data = normalize(await fetchJson(key));
-        // A temporarily incomplete programme response must not replace a usable list.
-        if (cached?.data.hasEpisodes && data.hasEpisodes === false) {
-          return { ...cached, warning: 'TVmaze did not return the episode list. Showing the previously saved information.' };
-        }
-        const entry = { data, savedAt: Date.now(), ...(group === 'programmes' ? { catalogueVersion } : {}) };
-        await persist(group, key, entry);
-        return entry;
-      } catch (error) {
-        if (cached) return { ...cached, warning: `${error.message} Showing saved information.` };
-        throw error;
-      }
-    });
-    queue = work.catch(() => {});
+  if (!signal && inFlight.has(key)) return inFlight.get(key);
+  const work = queue.then(async () => {
+    // Another queued request may have populated the cache after this one started.
+    const previous = await readCache(group, key, { fromDisk: refresh });
+    try {
+      const fresh = normalize(await fetchJson(key, signal));
+      signal?.throwIfAborted();
+      const data = group === 'programmes' ? mergeProgrammeDetails(previous?.data, fresh, { refresh }) : fresh;
+      const entry = { data, savedAt: Date.now(), ...(group === 'programmes' ? { catalogueVersion } : {}) };
+      await persist(group, key, entry);
+      return entry;
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (previous) return { ...previous, warning: `${error.message} Showing saved information.` };
+      throw error;
+    }
+  });
+  queue = work.catch(() => {});
+  if (!signal) {
     inFlight.set(key, work);
     work.then(() => inFlight.delete(key), () => inFlight.delete(key));
   }
-  return inFlight.get(key);
+  return work;
 }
 
 export function searchTvmaze(query, { refresh = false } = {}) {
@@ -224,10 +276,30 @@ function showKey(id) {
   return url.href;
 }
 
-export function loadProgramme(id, { refresh = false } = {}) {
-  return request('programmes', showKey(id), value => normalizeBundle(value, id), refresh);
+export function loadProgramme(id, { refresh = false, signal } = {}) {
+  return request('programmes', showKey(id), value => normalizeBundle(value, id), refresh, signal);
 }
 
 export function readProgramme(id) {
   return readCache('programmes', showKey(id));
+}
+
+export function needsProgrammeDetails(entry, series) {
+  const data = entry?.data;
+  if (!data?.hasEpisodes || !data.show.poster || !data.show.summary || entry.catalogueVersion !== catalogueVersion) return true;
+  const episodes = new Map(data.episodes.map(episode => [episode.id, episode]));
+  return data.episodes.some(episode => !episode.name || !episode.image || !episode.summary)
+    || series.seasons.some(season => season.episodes.some(episode => episode.tvmazeId && !episodes.has(episode.tvmazeId)));
+}
+
+export async function cacheProgrammePoster(poster, signal) {
+  if (!poster) return;
+  try {
+    await fetch(poster, {
+      mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+    });
+  } catch {
+    // The saved URL remains available to retry when the poster is displayed.
+  }
 }
